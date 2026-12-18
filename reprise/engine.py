@@ -1,9 +1,13 @@
 """Recurrence expansion with a per-candidate explanation trace.
 
-Algorithm: walk one period at a time (year, month, week, or day, stepped by
-INTERVAL). Inside a period, every plausible date is tested against each
-rule part in a fixed order, so a rejection can name the first part that
+Algorithm: walk one period at a time (year, month, week, day, hour,
+minute, or second, stepped by INTERVAL on the wall clock). Inside a
+period, every plausible candidate is tested against each rule part in
+RFC 5545 evaluation order, so a rejection can name the first part that
 decided it. BYSETPOS then selects from the survivors of that period.
+Sub-daily periods that a limit part rejects wholesale are jumped over
+arithmetically, never stepped through one second at a time, so a
+SECONDLY rule limited to one day a year stays fast and bounded.
 
 Daylight saving policy, stated in the README and tested:
 - A generated local time that does not exist (spring forward gap) is
@@ -17,6 +21,7 @@ Daylight saving policy, stated in the README and tested:
 from __future__ import annotations
 
 import calendar
+import math
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -26,6 +31,11 @@ from .model import WEEKDAYS, Expansion, Occurrence, Schedule, TraceEntry
 MAX_LIMIT = 10_000
 MAX_TRACE = 5_000
 MAX_PERIODS = 250_000
+SUBDAILY_FREQS = ("HOURLY", "MINUTELY", "SECONDLY")
+# A sub-daily pattern with no instance for a century cannot occur in
+# the Gregorian cycle in any combination the limit parts can express,
+# the same horizon the DAILY walk uses. Jumps keep reaching it cheap.
+SUBDAILY_HORIZON = timedelta(days=36525)
 
 
 def expand(
@@ -73,22 +83,92 @@ def expand(
     def trace_open() -> bool:
         return trace_limit > 0 and len(result.trace) < trace_limit
 
-    times = _times(schedule)
-    no_progress_limit = {"YEARLY": 402, "MONTHLY": 1200,
-                         "WEEKLY": 5200, "DAILY": 36525}[rule.freq]
-    periods_without_progress = 0
     generated: list[Occurrence] = []
     generated_keys: set = set()
+    after_moment = _comparable(after) if after is not None else None
     # Overfetch by the number of exclusions so EXDATE cannot starve the
     # caller of the limit they asked for.
     effective_limit = limit + len(schedule.exdates)
     count_target = rule.count
-    periods = 0
+
+    def accept(candidate: datetime):
+        """One candidate that survived every rule part.
+
+        Returns (stop, end_reason). Shared by the date walk and the
+        sub-daily walk so COUNT, UNTIL, DST gap, duplicate, and limit
+        semantics cannot drift between frequencies.
+        """
+        if candidate < start_wall:
+            trace(candidate, "rejected", "BEFORE_DTSTART",
+                  "earlier than DTSTART, the recurrence set starts there")
+            return False, ""
+        moment, notes, gap, offset = _localize(candidate, schedule, zone,
+                                       explicit=False)
+        if gap:
+            trace(candidate, "rejected", "DST_GAP",
+                  "this local time does not exist in "
+                  f"{schedule.tzid} (clocks jump forward), ignored and "
+                  "not counted per RFC 5545 section 3.3.10")
+            return False, ""
+        comparable = candidate - offset if offset is not None \
+            else candidate
+        if until_moment is not None and comparable > until_moment:
+            trace(candidate, "rejected", "UNTIL",
+                  "later than UNTIL, which is inclusive")
+            return True, "until"
+        if count_target is not None and result.generated >= count_target:
+            return True, "count"
+        if len(generated) >= effective_limit:
+            result.truncated = True
+            return True, "limit"
+        append = after is None or comparable > after_moment
+        if append:
+            # Duplicate instants can only collide with an occurrence
+            # being returned; instances at or before `after` are
+            # counted for COUNT but need no key set, which keeps a
+            # far-future next_after walk from building one.
+            if comparable in generated_keys:
+                trace(candidate, "rejected", "DUPLICATE",
+                      "same instant already generated, kept once")
+                return False, ""
+            generated_keys.add(comparable)
+            source = "DTSTART+RRULE" if candidate == start_wall else "RRULE"
+            generated.append(Occurrence(moment, source, notes))
+        result.generated += 1
+        if trace_limit:
+            detail = "matches every rule part"
+            if count_target is not None:
+                detail += (f"; instance {result.generated} "
+                           f"of COUNT={count_target}")
+            if notes:
+                detail += f"; {'; '.join(notes)}"
+            trace(candidate, "accepted", "RRULE", detail)
+        if count_target is not None and result.generated >= count_target:
+            trace(candidate, "accepted", "COUNT",
+                  f"COUNT={count_target} reached, the series ends here")
+            return True, "count"
+        return False, ""
+
     stop = False
     end_reason = ""
+    if count_target == 0:
+        # An empty series by definition; do not scan for instances
+        # COUNT already forbids.
+        end_reason = "count"
+    elif rule.freq in SUBDAILY_FREQS:
+        end_reason = _expand_subdaily(
+            schedule, zone, start_wall, until_moment, accept, trace,
+            trace_open, trace_limit, result)
+    times = _times(schedule) if rule.freq not in SUBDAILY_FREQS else []
+    no_progress_limit = {"YEARLY": 402, "MONTHLY": 1200,
+                         "WEEKLY": 5200, "DAILY": 36525}.get(rule.freq, 0)
+    periods_without_progress = 0
+    periods = 0
     previous_period_start = None
 
-    for period_dates in _periods(schedule):
+    date_periods = _periods(schedule) \
+        if rule.freq not in SUBDAILY_FREQS and not end_reason else ()
+    for period_dates in date_periods:
         if stop:
             break
         periods += 1
@@ -164,61 +244,14 @@ def expand(
                 break
             day = surviving_days[index // len(times)]
             candidate = datetime.combine(day, time(*times[index % len(times)]))
-            if candidate < start_wall:
-                trace(candidate, "rejected", "BEFORE_DTSTART",
-                      "earlier than DTSTART, the recurrence set starts there")
-                continue
-            moment, notes, gap = _localize(candidate, schedule, zone,
-                                           explicit=False)
-            if gap:
-                trace(candidate, "rejected", "DST_GAP",
-                      "this local time does not exist in "
-                      f"{schedule.tzid} (clocks jump forward), ignored and "
-                      "not counted per RFC 5545 section 3.3.10")
-                continue
-            if until_moment is not None and _comparable(moment) > until_moment:
-                trace(candidate, "rejected", "UNTIL",
-                      "later than UNTIL, which is inclusive")
-                stop = True
-                end_reason = "until"
-                break
-            if count_target is not None and result.generated >= count_target:
-                stop = True
-                end_reason = "count"
-                break
-            if len(generated) >= effective_limit:
-                result.truncated = True
-                end_reason = "limit"
-                stop = True
-                break
-            key = _key(moment)
-            if key in generated_keys:
-                trace(candidate, "rejected", "DUPLICATE",
-                      "same instant already generated, kept once")
-                continue
-            generated_keys.add(key)
-            source = "DTSTART+RRULE" if candidate == start_wall else "RRULE"
-            if after is None or _comparable(moment) > _comparable(after):
-                generated.append(Occurrence(moment, source, notes))
-            result.generated += 1
-            detail = "matches every rule part"
-            if count_target is not None:
-                detail += (f"; instance {result.generated} "
-                           f"of COUNT={count_target}")
-            if notes:
-                detail += f"; {'; '.join(notes)}"
-            trace(candidate, "accepted", "RRULE", detail)
-            if count_target is not None and result.generated >= count_target:
-                trace(candidate, "accepted", "COUNT",
-                      f"COUNT={count_target} reached, the series ends here")
-                stop = True
-                end_reason = "count"
-                break
+            stop, reason = accept(candidate)
+            if stop:
+                end_reason = reason
         # A period entirely past UNTIL ends the walk even if every date in
         # it was filtered out before reaching the UNTIL check above.
         if until_moment is not None and period_dates and not stop:
             first = datetime.combine(period_dates[0], time(0, 0, 0))
-            first_moment, _, _ = _localize(first, schedule, zone,
+            first_moment, _, _, _ = _localize(first, schedule, zone,
                                            explicit=True)
             if _comparable(first_moment) > until_moment \
                     and period_dates[-1] >= start_wall.date():
@@ -253,6 +286,320 @@ def expand(
     result.occurrences = generated
     result.trace.sort(key=lambda entry: entry.candidate)
     return result
+
+
+def _expand_subdaily(schedule, zone, start_wall, until_moment, accept,
+                     trace, trace_open, trace_limit, result) -> str:
+    """Walk HOURLY, MINUTELY, or SECONDLY periods on the wall clock.
+
+    The period grid is anchored at the DTSTART hour, minute, or second
+    and stepped by INTERVAL in wall time, so a spring forward gap hour
+    is generated, ignored, and not counted, and a fall back hour is
+    generated once at its first occurrence, exactly as the date walk
+    treats those local times. Limit parts (BYMONTH, BYYEARDAY,
+    BYMONTHDAY, BYDAY, and the time limits at or above the frequency)
+    reject whole periods; those spans are jumped over arithmetically
+    instead of stepped, which keeps a SECONDLY rule limited to one
+    second a day bounded by days scanned, not seconds.
+    """
+    rule = schedule.rule
+    unit = {"HOURLY": timedelta(hours=1),
+            "MINUTELY": timedelta(minutes=1),
+            "SECONDLY": timedelta(seconds=1)}[rule.freq]
+    step = unit * rule.interval
+    if rule.freq == "HOURLY":
+        anchor = start_wall.replace(minute=0, second=0)
+    elif rule.freq == "MINUTELY":
+        anchor = start_wall.replace(second=0)
+    else:
+        anchor = start_wall
+    offsets = _subdaily_offsets(schedule)
+    total_candidates = len(offsets)
+    selected = _bysetpos_indexes(total_candidates, rule.bysetpos)
+    selected_indexes = range(total_candidates) if selected is None \
+        else sorted(selected)
+
+    if selected is not None and not selected:
+        # The candidate count per period is fixed for sub-daily
+        # frequencies, so an empty selection can never fill.
+        wanted = ", ".join(str(p) for p in rule.bysetpos)
+        trace(start_wall, "rejected", "BYSETPOS",
+              f"each period has {total_candidates} candidate(s), "
+              f"BYSETPOS wants {wanted}")
+        result.truncated = True
+        return "no_occurrence"
+    if not _time_limits_reachable(schedule, anchor):
+        code = "BYHOUR" if rule.byhour else \
+            "BYMINUTE" if rule.byminute else "BYSECOND"
+        trace(start_wall, "rejected", code,
+              "no period on the INTERVAL grid can satisfy the BYHOUR, "
+              "BYMINUTE, and BYSECOND limits together")
+        result.truncated = True
+        return "no_occurrence"
+
+    until_wall = None
+    if until_moment is not None and isinstance(rule.until, datetime):
+        if schedule.tzid and rule.until.tzinfo is not None:
+            until_wall = rule.until.astimezone(zone).replace(tzinfo=None)
+        else:
+            until_wall = rule.until.replace(tzinfo=None)
+
+    def trace_period_candidates(period, code, detail):
+        if trace_limit == 0:
+            return
+        for offset in offsets:
+            if not trace_open():
+                result.trace_truncated = True
+                return
+            candidate = period + offset
+            if candidate < start_wall:
+                trace(candidate, "rejected", "BEFORE_DTSTART",
+                      "earlier than DTSTART, the recurrence set starts "
+                      "there")
+            else:
+                trace(candidate, "rejected", code, detail)
+
+    def advance_trace(previous, following, jump_reason=None):
+        """Trace unit periods between two visited grid periods.
+
+        Off-grid unit periods were skipped by INTERVAL. Grid periods
+        jumped over were rejected by the limit part that caused the
+        jump, which is valid for every one of them because jumps never
+        cross the boundary of the unit that part decides. Emission is
+        bounded by the trace cap, never by the span jumped.
+        """
+        if trace_limit == 0 or following <= previous + unit:
+            return
+        cursor = previous + unit
+        while cursor < following:
+            if not trace_open():
+                result.trace_truncated = True
+                return
+            if jump_reason is not None and (cursor - anchor) % step == 0:
+                code, detail = jump_reason
+                if code in ("BYHOUR", "BYMINUTE", "BYSECOND"):
+                    current = _time_limit_rejection(schedule, cursor)
+                    if current is not None:
+                        code, detail = current
+                trace(cursor, "rejected", code, detail)
+            elif rule.interval > 1:
+                trace(cursor, "rejected", "INTERVAL",
+                      f"whole period skipped by INTERVAL={rule.interval}, "
+                      f"the rule visits one {rule.freq.lower()} period "
+                      f"in every {rule.interval}")
+            else:
+                code, detail = jump_reason
+                trace(cursor, "rejected", code, detail)
+            try:
+                cursor += unit
+            except OverflowError:
+                return
+
+    def jump_to(period, target, jump_reason):
+        following = _next_grid(anchor, step, target)
+        if following <= period:
+            following = period + step
+        advance_trace(period, following, jump_reason)
+        return following
+
+    period = anchor
+    periods = 0
+    last_progress = anchor
+    while True:
+        periods += 1
+        if periods > MAX_PERIODS:
+            result.truncated = True
+            return "limit"
+        if period - last_progress > SUBDAILY_HORIZON:
+            result.truncated = True
+            return "no_occurrence"
+        if until_wall is not None and period > anchor \
+                and period > until_wall:
+            moment, _, gap, _ = _localize(period, schedule, zone,
+                                       explicit=True)
+            if not gap and _comparable(moment) > until_moment:
+                return "until"
+        before_period = result.generated
+        try:
+            rejection = _date_rejection(schedule, period.date())
+            if rejection is not None:
+                trace_period_candidates(period, *rejection)
+                target = datetime.combine(
+                    period.date() + timedelta(days=1), time.min)
+                period = jump_to(period, target, rejection)
+                continue
+            rejection = _time_limit_rejection(schedule, period)
+            if rejection is not None:
+                trace_period_candidates(period, *rejection)
+                target = _limit_jump_target(schedule, period, rejection[0])
+                period = jump_to(period, target, rejection)
+                continue
+        except OverflowError:
+            result.truncated = True
+            return "window_end"
+        if selected is not None and trace_open():
+            wanted = ", ".join(str(p) for p in rule.bysetpos)
+            for index in range(total_candidates):
+                if index in selected:
+                    continue
+                candidate = period + offsets[index]
+                if candidate >= start_wall:
+                    trace(candidate, "rejected", "BYSETPOS",
+                          f"position {index + 1} of {total_candidates} "
+                          f"in its period, BYSETPOS wants {wanted}")
+                if not trace_open():
+                    break
+        for index in selected_indexes:
+            stop, reason = accept(period + offsets[index])
+            if stop:
+                return reason
+        if result.generated > before_period:
+            last_progress = period
+        try:
+            following = period + step
+        except OverflowError:
+            result.truncated = True
+            return "window_end"
+        advance_trace(period, following)
+        period = following
+
+
+def _subdaily_offsets(schedule: Schedule) -> list:
+    """Candidate offsets inside one sub-daily period, in order.
+
+    Components finer than the frequency expand: BYMINUTE and BYSECOND
+    inside an hour, BYSECOND inside a minute. Without a BY part the
+    DTSTART component is used, as RFC 5545 section 3.3.10 derives
+    unspecified information from DTSTART.
+    """
+    rule = schedule.rule
+    start = schedule.dtstart
+    if rule.freq == "HOURLY":
+        minutes = rule.byminute or (start.minute,)
+        seconds = rule.bysecond or (start.second,)
+        return [timedelta(minutes=m, seconds=s)
+                for m in minutes for s in seconds]
+    if rule.freq == "MINUTELY":
+        seconds = rule.bysecond or (start.second,)
+        return [timedelta(seconds=s) for s in seconds]
+    return [timedelta(0)]
+
+
+def _time_limit_rejection(schedule: Schedule, period: datetime):
+    """None if the period passes the time limits, else (code, detail).
+
+    A BY part at or above the frequency limits: BYHOUR limits HOURLY,
+    MINUTELY, and SECONDLY; BYMINUTE limits MINUTELY and SECONDLY;
+    BYSECOND limits SECONDLY. Finer parts expand instead and are
+    handled by _subdaily_offsets.
+    """
+    rule = schedule.rule
+    if rule.byhour and period.hour not in rule.byhour:
+        return "BYHOUR", f"hour {period.hour} is not in BYHOUR=" \
+            + ",".join(map(str, rule.byhour))
+    if rule.freq in ("MINUTELY", "SECONDLY") and rule.byminute \
+            and period.minute not in rule.byminute:
+        return "BYMINUTE", f"minute {period.minute} is not in BYMINUTE=" \
+            + ",".join(map(str, rule.byminute))
+    if rule.freq == "SECONDLY" and rule.bysecond \
+            and period.second not in rule.bysecond:
+        return "BYSECOND", f"second {period.second} is not in BYSECOND=" \
+            + ",".join(map(str, rule.bysecond))
+    return None
+
+
+def _time_limits_reachable(schedule: Schedule, anchor: datetime) -> bool:
+    """Can any grid period satisfy the time limits together?
+
+    The time of day of grid periods cycles with period
+    units_per_day / gcd(INTERVAL, units_per_day) steps, so checking one
+    cycle proves reachability or its absence. Without this, a rule
+    such as MINUTELY INTERVAL=90 BYHOUR=9 BYMINUTE=0, whose parts are
+    each reachable alone but never together, would scan to the
+    horizon before answering.
+    """
+    rule = schedule.rule
+    if not (rule.byhour or rule.byminute or rule.bysecond):
+        return True
+    units_per_day, unit_seconds = {
+        "HOURLY": (24, 3600), "MINUTELY": (1440, 60),
+        "SECONDLY": (86400, 1)}[rule.freq]
+    cycle = units_per_day // math.gcd(rule.interval, units_per_day)
+    anchor_tod = anchor.hour * 3600 + anchor.minute * 60 + anchor.second
+    step_seconds = rule.interval * unit_seconds
+    byhour = set(rule.byhour)
+    byminute = set(rule.byminute)
+    bysecond = set(rule.bysecond)
+    for k in range(cycle):
+        tod = (anchor_tod + k * step_seconds) % 86400
+        hour, remainder = divmod(tod, 3600)
+        minute, second = divmod(remainder, 60)
+        if byhour and hour not in byhour:
+            continue
+        if rule.freq in ("MINUTELY", "SECONDLY") and byminute \
+                and minute not in byminute:
+            continue
+        if rule.freq == "SECONDLY" and bysecond \
+                and second not in bysecond:
+            continue
+        return True
+    return False
+
+
+def _next_grid(anchor: datetime, step: timedelta, target: datetime):
+    """First grid period at or after target."""
+    if target <= anchor:
+        return anchor
+    delta = target - anchor
+    count = -(-delta // step)
+    return anchor + count * step
+
+
+def _limit_jump_target(schedule: Schedule, period: datetime, code: str):
+    """Where to jump when a time limit rejects this period.
+
+    The jump never crosses the boundary of the coarser unit the
+    deciding part belongs to, so every grid period jumped over is
+    rejected by that same part: a BYHOUR jump stays inside the day,
+    a BYMINUTE jump inside the hour, a BYSECOND jump inside the
+    minute. Within that bound, a part at the frequency itself jumps
+    straight to the next grid period whose component matches.
+    """
+    rule = schedule.rule
+    if code == "BYHOUR":
+        midnight = datetime.combine(
+            period.date() + timedelta(days=1), time.min)
+        if rule.freq == "HOURLY":
+            return min(_residue_jump(period, rule, period.hour, 24,
+                                     rule.byhour, timedelta(hours=1)),
+                       midnight)
+        return period.replace(minute=0, second=0) + timedelta(hours=1)
+    if code == "BYMINUTE":
+        next_hour = period.replace(minute=0, second=0) \
+            + timedelta(hours=1)
+        if rule.freq == "MINUTELY":
+            return min(_residue_jump(period, rule, period.minute, 60,
+                                     rule.byminute, timedelta(minutes=1)),
+                       next_hour)
+        return period.replace(second=0) + timedelta(minutes=1)
+    # BYSECOND, only SECONDLY reaches here.
+    next_minute = period.replace(second=0) + timedelta(minutes=1)
+    return min(_residue_jump(period, rule, period.second, 60,
+                             rule.bysecond, timedelta(seconds=1)),
+               next_minute)
+
+
+def _residue_jump(period, rule, component, cycle, values, unit):
+    """Next grid period whose component is in values.
+
+    Reachability was proved before the walk, so a matching step
+    exists within one component cycle.
+    """
+    wanted = set(values)
+    for k in range(1, cycle + 1):
+        if (component + k * rule.interval) % cycle in wanted:
+            return period + k * rule.interval * unit
+    return period + rule.interval * unit
 
 
 def _bysetpos_indexes(total: int, bysetpos) -> set | None:
@@ -416,6 +763,10 @@ def _date_rejection(schedule: Schedule, day: date):
     start = schedule.dtstart
     if rule.bymonth and day.month not in rule.bymonth:
         return "BYMONTH", f"month {day.month} is not in BYMONTH"
+    if rule.byyearday and not _yearday_matches(day, rule.byyearday):
+        ordinal = day.timetuple().tm_yday
+        return "BYYEARDAY", f"day {ordinal} of {day.year} is not in " \
+            "BYYEARDAY=" + ",".join(map(str, rule.byyearday))
     if rule.bymonthday and not _monthday_matches(day, rule.bymonthday):
         return "BYMONTHDAY", f"day {day.day} is not in BYMONTHDAY"
     if rule.byday and not _byday_matches(schedule, day):
@@ -423,7 +774,8 @@ def _date_rejection(schedule: Schedule, day: date):
         return "BYDAY", f"{WEEKDAYS[day.weekday()]} {day.isoformat()} " \
                         f"does not match BYDAY={wanted}"
     # Defaults taken from DTSTART when the rule names no day selector.
-    if rule.freq == "YEARLY" and not rule.byday and not rule.bymonthday:
+    if rule.freq == "YEARLY" and not rule.byday and not rule.bymonthday \
+            and not rule.byyearday:
         if not rule.bymonth and day.month != start.month:
             return "DTSTART_DEFAULT", \
                 "no BYMONTH given, so the DTSTART month is used"
@@ -439,6 +791,16 @@ def _date_rejection(schedule: Schedule, day: date):
             return "DTSTART_DEFAULT", \
                 "no BYDAY given, so the DTSTART weekday is used"
     return None
+
+
+def _yearday_matches(day: date, values) -> bool:
+    ordinal = day.timetuple().tm_yday
+    days_in_year = 366 if calendar.isleap(day.year) else 365
+    for value in values:
+        resolved = value if value > 0 else days_in_year + value + 1
+        if ordinal == resolved:
+            return True
+    return False
 
 
 def _monthday_matches(day: date, values) -> bool:
@@ -482,22 +844,34 @@ def _ordinal_in_year(day: date) -> tuple[int, int]:
 # Time zone handling --------------------------------------------------------
 
 def _localize(wall: datetime, schedule: Schedule, zone, explicit: bool):
-    """Attach the schedule zone. Returns (moment, notes, is_gap)."""
+    """Attach the schedule zone.
+
+    Returns (moment, notes, is_gap, utc_offset). The offset is handed
+    back so callers can compute the UTC comparable by subtraction
+    instead of paying for another zoneinfo lookup per candidate.
+    """
     if schedule.tzid and zone is not None:
         first = wall.replace(tzinfo=zone, fold=0)
         second = wall.replace(tzinfo=zone, fold=1)
+        offset = first.utcoffset()
+        if offset == second.utcoffset():
+            # Ordinary local time. The round trip below is only needed
+            # where the folds disagree, which is exactly the gap and
+            # overlap windows; skipping it elsewhere keeps a SECONDLY
+            # walk in a named zone fast.
+            return first, (), False, offset
         round_trip = first.astimezone(timezone.utc).astimezone(zone)
         if round_trip.replace(tzinfo=None) != wall:
             if explicit:
                 return first, ("explicit time inside a daylight saving gap, "
-                               "read with the offset from before the gap",), False
-            return first, (), True
-        if first.utcoffset() != second.utcoffset():
-            return first, ("ambiguous local time, first occurrence used",), False
-        return first, (), False
+                               "read with the offset from before the gap",), \
+                    False, offset
+            return first, (), True, offset
+        return first, ("ambiguous local time, first occurrence used",), \
+            False, offset
     if schedule.dtstart.tzinfo is not None:
-        return wall.replace(tzinfo=timezone.utc), (), False
-    return wall, (), False
+        return wall.replace(tzinfo=timezone.utc), (), False, timedelta(0)
+    return wall, (), False, None
 
 
 def _until_moment(schedule: Schedule, zone):
@@ -513,7 +887,9 @@ def _until_moment(schedule: Schedule, zone):
 
 def _comparable(moment: datetime) -> datetime:
     if moment.tzinfo is not None:
-        return moment.astimezone(timezone.utc).replace(tzinfo=None)
+        # UTC wall clock by arithmetic, cheaper than astimezone on a
+        # quarter million SECONDLY candidates and exactly equal to it.
+        return moment.replace(tzinfo=None) - moment.utcoffset()
     return moment
 
 
@@ -532,7 +908,7 @@ def _note_dtstart(schedule, generated_keys, trace, after=None):
     """
     wall = schedule.dtstart.replace(tzinfo=None)
     zone = ZoneInfo(schedule.tzid) if schedule.tzid else None
-    moment, _, _ = _localize(wall, schedule, zone, explicit=True)
+    moment, _, _, _ = _localize(wall, schedule, zone, explicit=True)
     if after is not None and _comparable(moment) <= _comparable(after):
         return
     if _key(moment) not in generated_keys:
@@ -544,7 +920,7 @@ def _note_dtstart(schedule, generated_keys, trace, after=None):
 def _apply_exdates_and_rdates(schedule, zone, generated, result, trace, after=None):
     excluded = set()
     for value in schedule.exdates:
-        moment, _, _ = _localize(value.replace(tzinfo=None), schedule, zone,
+        moment, _, _, _ = _localize(value.replace(tzinfo=None), schedule, zone,
                                  explicit=True)
         if value.tzinfo is not None:
             moment = value
@@ -560,7 +936,7 @@ def _apply_exdates_and_rdates(schedule, zone, generated, result, trace, after=No
         generated[:] = kept
     existing = {_key(item.start) for item in generated}
     for value in schedule.rdates:
-        moment, notes, _ = _localize(value.replace(tzinfo=None), schedule,
+        moment, notes, _, _ = _localize(value.replace(tzinfo=None), schedule,
                                      zone, explicit=True)
         if value.tzinfo is not None:
             moment = value
@@ -609,30 +985,46 @@ def explain_candidate(schedule: Schedule, candidate: datetime) -> dict:
         answer.update(extra)
         return answer
 
-    moment, notes, gap = _localize(wall, schedule, zone, explicit=True)
+    moment, notes, gap, _ = _localize(wall, schedule, zone, explicit=True)
+    # An aware candidate names an instant, which may be the second
+    # occurrence of an ambiguous wall time. Match EXDATE and RDATE
+    # against that instant, not against the first occurrence the
+    # wall clock alone would resolve to.
+    candidate_key = _key(candidate) if candidate.tzinfo is not None \
+        else _key(moment)
     # EXDATE and RDATE decide before the rule pattern does.
     for value in schedule.exdates:
-        excluded, _, _ = _localize(value.replace(tzinfo=None), schedule,
+        excluded, _, _, _ = _localize(value.replace(tzinfo=None), schedule,
                                    zone, explicit=True)
         if value.tzinfo is not None:
             excluded = value
-        if _key(excluded) == _key(moment):
+        if _key(excluded) == candidate_key:
             return verdict("rejected", "EXDATE",
                            "removed by EXDATE, exclusions win over the "
                            "rule and over RDATE")
     for value in schedule.rdates:
-        added, _, _ = _localize(value.replace(tzinfo=None), schedule,
+        added, _, _, _ = _localize(value.replace(tzinfo=None), schedule,
                                 zone, explicit=True)
         if value.tzinfo is not None:
             added = value
-        if _key(added) == _key(moment):
+        if _key(added) == candidate_key:
             return verdict("accepted", "RDATE",
                            "added by RDATE, outside the rule pattern")
+    if wall.microsecond:
+        raise ParseError(
+            "the candidate must be a whole second, recurrence "
+            "instances have second precision", part="candidate")
     if wall < start_wall:
         return verdict("rejected", "BEFORE_DTSTART",
                        "earlier than DTSTART, the recurrence set starts "
                        "there")
-    if not _on_interval_grid(schedule, wall.date()):
+    if candidate.tzinfo is not None and candidate_key != _key(moment):
+        return verdict("rejected", "DST_AMBIGUOUS",
+                       "this is the second occurrence of an ambiguous "
+                       f"local time in {schedule.tzid}; the first "
+                       "occurrence is used, so this instant is not "
+                       "generated")
+    if not _on_interval_grid(schedule, wall):
         return verdict("rejected", "INTERVAL",
                        f"this {rule.freq.lower()} period is skipped by "
                        f"INTERVAL={rule.interval}, the rule visits one "
@@ -641,23 +1033,11 @@ def explain_candidate(schedule: Schedule, candidate: datetime) -> dict:
     if rejection is not None:
         code, detail = rejection
         return verdict("rejected", code, detail)
-    times = _times(schedule)
-    if (wall.hour, wall.minute, wall.second) not in times:
-        if rule.byhour and wall.hour not in rule.byhour:
-            return verdict("rejected", "BYHOUR",
-                           f"hour {wall.hour} is not in BYHOUR="
-                           + ",".join(map(str, rule.byhour)))
-        if rule.byminute and wall.minute not in rule.byminute:
-            return verdict("rejected", "BYMINUTE",
-                           f"minute {wall.minute} is not in BYMINUTE="
-                           + ",".join(map(str, rule.byminute)))
-        if rule.bysecond and wall.second not in rule.bysecond:
-            return verdict("rejected", "BYSECOND",
-                           f"second {wall.second} is not in BYSECOND="
-                           + ",".join(map(str, rule.bysecond)))
-        return verdict("rejected", "DTSTART_DEFAULT",
-                       "no BYHOUR, BYMINUTE, or BYSECOND given, so the "
-                       f"DTSTART time {start_wall:%H:%M:%S} is used")
+    times = _times(schedule) if rule.freq not in SUBDAILY_FREQS else []
+    rejection = _candidate_time_rejection(schedule, wall, times)
+    if rejection is not None:
+        code, detail = rejection
+        return verdict("rejected", code, detail)
     if rule.bysetpos:
         position, total = _candidate_position(schedule, wall, times)
         chosen = _bysetpos_indexes(total, rule.bysetpos) or set()
@@ -667,7 +1047,7 @@ def explain_candidate(schedule: Schedule, candidate: datetime) -> dict:
                            f"position {position} of {total} in its "
                            f"period, BYSETPOS wants {wanted}",
                            position=position, period_candidates=total)
-    _, _, is_gap = _localize(wall, schedule, zone, explicit=False)
+    _, _, is_gap, _ = _localize(wall, schedule, zone, explicit=False)
     if is_gap:
         return verdict("rejected", "DST_GAP",
                        "this local time does not exist in "
@@ -705,10 +1085,65 @@ def explain_candidate(schedule: Schedule, candidate: datetime) -> dict:
                    "instance, check the trace for the deciding part")
 
 
-def _on_interval_grid(schedule: Schedule, day: date) -> bool:
+def _candidate_time_rejection(schedule: Schedule, wall: datetime, times):
+    """None if the candidate time survives, else (code, detail).
+
+    Mirrors the expansion order BYHOUR, BYMINUTE, BYSECOND. Parts at
+    or above the frequency limit; finer parts expand, or default to
+    the DTSTART component when the rule does not name them.
+    """
+    rule = schedule.rule
+    start = schedule.dtstart
+    if rule.freq in SUBDAILY_FREQS:
+        rejection = _time_limit_rejection(schedule, wall)
+        if rejection is not None:
+            return rejection
+        if rule.freq == "HOURLY":
+            if rule.byminute and wall.minute not in rule.byminute:
+                return "BYMINUTE", f"minute {wall.minute} is not in " \
+                    "BYMINUTE=" + ",".join(map(str, rule.byminute))
+            if not rule.byminute and wall.minute != start.minute:
+                return "DTSTART_DEFAULT", "no BYMINUTE given, so the " \
+                    f"DTSTART minute {start.minute} is used"
+        if rule.freq in ("HOURLY", "MINUTELY"):
+            if rule.bysecond and wall.second not in rule.bysecond:
+                return "BYSECOND", f"second {wall.second} is not in " \
+                    "BYSECOND=" + ",".join(map(str, rule.bysecond))
+            if not rule.bysecond and wall.second != start.second:
+                return "DTSTART_DEFAULT", "no BYSECOND given, so the " \
+                    f"DTSTART second {start.second} is used"
+        return None
+    if (wall.hour, wall.minute, wall.second) in times:
+        return None
+    if rule.byhour and wall.hour not in rule.byhour:
+        return "BYHOUR", f"hour {wall.hour} is not in BYHOUR=" \
+            + ",".join(map(str, rule.byhour))
+    if rule.byminute and wall.minute not in rule.byminute:
+        return "BYMINUTE", f"minute {wall.minute} is not in BYMINUTE=" \
+            + ",".join(map(str, rule.byminute))
+    if rule.bysecond and wall.second not in rule.bysecond:
+        return "BYSECOND", f"second {wall.second} is not in BYSECOND=" \
+            + ",".join(map(str, rule.bysecond))
+    return "DTSTART_DEFAULT", "no BYHOUR, BYMINUTE, or BYSECOND " \
+        f"given, so the DTSTART time {start:%H:%M:%S} is used"
+
+
+def _on_interval_grid(schedule: Schedule, wall: datetime) -> bool:
     rule = schedule.rule
     if rule.interval == 1:
         return True
+    start_wall = schedule.dtstart.replace(tzinfo=None)
+    if rule.freq == "HOURLY":
+        delta = wall.replace(minute=0, second=0) \
+            - start_wall.replace(minute=0, second=0)
+        return (delta // timedelta(hours=1)) % rule.interval == 0
+    if rule.freq == "MINUTELY":
+        delta = wall.replace(second=0) - start_wall.replace(second=0)
+        return (delta // timedelta(minutes=1)) % rule.interval == 0
+    if rule.freq == "SECONDLY":
+        delta = wall - start_wall
+        return (delta // timedelta(seconds=1)) % rule.interval == 0
+    day = wall.date()
     start = schedule.dtstart.date()
     if rule.freq == "DAILY":
         return (day - start).days % rule.interval == 0
@@ -725,6 +1160,15 @@ def _on_interval_grid(schedule: Schedule, day: date) -> bool:
 def _candidate_position(schedule: Schedule, wall: datetime, times):
     """1-based position of a matching candidate inside its period."""
     rule = schedule.rule
+    if rule.freq in SUBDAILY_FREQS:
+        offsets = _subdaily_offsets(schedule)
+        if rule.freq == "HOURLY":
+            period_start = wall.replace(minute=0, second=0)
+        elif rule.freq == "MINUTELY":
+            period_start = wall.replace(second=0)
+        else:
+            period_start = wall
+        return offsets.index(wall - period_start) + 1, len(offsets)
     day = wall.date()
     if rule.freq == "DAILY":
         period = [day]

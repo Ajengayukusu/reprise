@@ -20,12 +20,14 @@ MAX_INTERVAL = 100_000
 MAX_COUNT = 1_000_000
 MAX_LIST_VALUES = 366
 
-SUPPORTED_FREQS = ("YEARLY", "MONTHLY", "WEEKLY", "DAILY")
-UNSUPPORTED_FREQS = ("HOURLY", "MINUTELY", "SECONDLY")
-UNSUPPORTED_PARTS = ("BYWEEKNO", "BYYEARDAY", "BYEASTER")
+SUPPORTED_FREQS = ("YEARLY", "MONTHLY", "WEEKLY", "DAILY",
+                   "HOURLY", "MINUTELY", "SECONDLY")
+SUBDAILY_FREQS = ("HOURLY", "MINUTELY", "SECONDLY")
+UNSUPPORTED_PARTS = ("BYWEEKNO", "BYEASTER")
 KNOWN_PARTS = {
-    "FREQ", "INTERVAL", "COUNT", "UNTIL", "BYMONTH", "BYMONTHDAY", "BYDAY",
-    "BYSETPOS", "BYHOUR", "BYMINUTE", "BYSECOND", "WKST",
+    "FREQ", "INTERVAL", "COUNT", "UNTIL", "BYMONTH", "BYYEARDAY",
+    "BYMONTHDAY", "BYDAY", "BYSETPOS", "BYHOUR", "BYMINUTE", "BYSECOND",
+    "WKST",
 }
 
 _ICAL_DATE = re.compile(r"^([0-9]{4})([0-9]{2})([0-9]{2})$")
@@ -79,11 +81,6 @@ def parse_rrule(text: str) -> Rule:
     if "FREQ" not in raw:
         raise ParseError("FREQ is required", part="FREQ")
     freq = raw["FREQ"].upper()
-    if freq in UNSUPPORTED_FREQS:
-        raise UnsupportedError(
-            f"FREQ={freq} is outside the declared subset, see README",
-            part="FREQ",
-        )
     if freq not in SUPPORTED_FREQS:
         raise ParseError(
             f"FREQ must be one of {', '.join(SUPPORTED_FREQS)}", part="FREQ"
@@ -110,15 +107,23 @@ def parse_rrule(text: str) -> Rule:
     until = _parse_until(raw["UNTIL"]) if "UNTIL" in raw else None
 
     byday = _parse_byday(raw["BYDAY"]) if "BYDAY" in raw else ()
-    if freq in ("WEEKLY", "DAILY") and any(item.ordinal for item in byday):
+    if freq not in ("MONTHLY", "YEARLY") \
+            and any(item.ordinal for item in byday):
         raise UnsupportedError(
             "ordinal BYDAY such as 2TU needs FREQ=MONTHLY or FREQ=YEARLY",
             part="BYDAY",
         )
+    if "BYYEARDAY" in raw and freq in ("DAILY", "WEEKLY", "MONTHLY"):
+        raise ParseError(
+            f"BYYEARDAY must not be used with FREQ={freq} "
+            "(RFC 5545 section 3.3.10)",
+            part="BYYEARDAY",
+        )
 
     if "BYSETPOS" in raw and not any(
         name in raw for name in
-        ("BYMONTH", "BYMONTHDAY", "BYDAY", "BYHOUR", "BYMINUTE", "BYSECOND")
+        ("BYMONTH", "BYYEARDAY", "BYMONTHDAY", "BYDAY", "BYHOUR",
+         "BYMINUTE", "BYSECOND")
     ):
         raise ParseError(
             "BYSETPOS must be used with another BYxxx part "
@@ -136,6 +141,8 @@ def parse_rrule(text: str) -> Rule:
         count=count,
         until=until,
         bymonth=_int_list(raw.get("BYMONTH"), "BYMONTH", 1, 12),
+        byyearday=_int_list(raw.get("BYYEARDAY"), "BYYEARDAY", -366, 366,
+                            skip_zero=True),
         bymonthday=_int_list(raw.get("BYMONTHDAY"), "BYMONTHDAY", -31, 31, skip_zero=True),
         byday=byday,
         bysetpos=_int_list(raw.get("BYSETPOS"), "BYSETPOS", -366, 366, skip_zero=True),
@@ -312,6 +319,11 @@ def build_schedule(
         start_value, datetime
     )
     if is_date:
+        if rule.freq in SUBDAILY_FREQS:
+            raise UnsupportedError(
+                f"FREQ={rule.freq} needs a DATE-TIME DTSTART",
+                part="DTSTART",
+            )
         if tzid:
             raise ParseError("TZID cannot apply to a DATE value", part="TZID")
         if rule.byhour or rule.byminute or rule.bysecond:

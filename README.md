@@ -64,14 +64,17 @@ python3 -m reprise expand --ics examples/weekly-sync.ics --ics-out occurrences.i
 
 Exit code 0 means success. Exit code 2 means the input was rejected, with
 the offending part named on stderr, for example
-`error: FREQ: FREQ=HOURLY is outside the declared subset, see README`.
+`error: BYWEEKNO: BYWEEKNO is outside the declared subset, see README`.
 
 ## What it does
 
-- Parses `RRULE` strictly: `FREQ=YEARLY|MONTHLY|WEEKLY|DAILY`, `INTERVAL`,
-  `COUNT`, `UNTIL`, `BYMONTH`, `BYMONTHDAY` (including negative, so `-1`
-  is the last day), `BYDAY` (including ordinals such as `2TU` and `-1FR`),
-  `BYSETPOS`, `BYHOUR`, `BYMINUTE`, `BYSECOND`, and `WKST`.
+- Parses `RRULE` strictly: `FREQ=YEARLY|MONTHLY|WEEKLY|DAILY|HOURLY|`
+  `MINUTELY|SECONDLY`, `INTERVAL`, `COUNT`, `UNTIL`, `BYMONTH`,
+  `BYYEARDAY` (including negative, so `-1` is December 31), `BYMONTHDAY`
+  (including negative, so `-1` is the last day), `BYDAY` (including
+  ordinals such as `2TU` and `-1FR`), `BYSETPOS`, `BYHOUR`, `BYMINUTE`,
+  `BYSECOND`, and `WKST`. A `BY` part at or above the frequency limits
+  the series, a finer part expands it, following the RFC 5545 table.
 - Expands with real time zones through `zoneinfo`, so a weekly 09:00 in
   `America/New_York` stays 09:00 on the wall clock across daylight saving
   changes while its UTC instant moves.
@@ -107,7 +110,10 @@ python3 -m reprise expand --dtstart 2026-03-06T02:30 \
 ```
 
 March 8 is dropped as `DST_GAP`, and the series still delivers four real
-occurrences: March 6, 7, 9, and 10.
+occurrences: March 6, 7, 9, and 10. An hourly series across the same
+transition skips the missing 02:00 hour without counting it, and across
+fall back the repeated 01:00 hour is generated once, at its first
+occurrence.
 
 **DTSTART that does not match the rule.** RFC 5545 leaves this undefined,
 and its worked examples start at the first matching date. Reprise does the
@@ -133,9 +139,13 @@ dates are refused rather than guessed.
 Reprise implements a declared subset and rejects everything else by name,
 never silently:
 
-- `FREQ=HOURLY`, `MINUTELY`, and `SECONDLY` are not supported.
-- `BYWEEKNO`, `BYYEARDAY`, and `BYEASTER` are not supported.
+- `BYWEEKNO` and `BYEASTER` are not supported.
+- `BYYEARDAY` is supported with `FREQ=YEARLY` (expand) and with
+  `HOURLY`, `MINUTELY`, and `SECONDLY` (limit). With `DAILY`, `WEEKLY`,
+  or `MONTHLY` it is rejected, as RFC 5545 section 3.3.10 requires.
 - Ordinal `BYDAY` such as `2TU` requires `FREQ=MONTHLY` or `FREQ=YEARLY`.
+- `FREQ=HOURLY`, `MINUTELY`, and `SECONDLY` require a `DATE-TIME`
+  `DTSTART`; a `DATE` start with a sub-daily frequency is rejected.
 - One `VEVENT` and one `RRULE` per expansion. Multiple events are refused
   by name. `VTIMEZONE` blocks are not read; zone names come from the IANA
   database through `zoneinfo`.
@@ -144,14 +154,24 @@ never silently:
   instance and ignored, like any other generated gap time. An explicit
   `RDATE` in a gap is read with the offset from before the gap.
 - Expansion stops after a century with no occurrence (four centuries for
-  `FREQ=YEARLY`) and reports `truncated`, instead of scanning forever.
+  `FREQ=YEARLY`), or sooner when the limit parts provably cannot meet on
+  the `INTERVAL` grid, and reports `truncated`, instead of scanning
+  forever. Sub-daily periods a limit part rejects wholesale are jumped
+  over arithmetically, so a `SECONDLY` rule limited to one second a
+  year does not step through 31 million periods per occurrence.
 
 ## Edge cases, named and tested
 
-The suite is 124 tests. It covers, by name:
+The suite is 169 tests. It covers, by name:
 
 - RFC 5545 worked examples, including daily until, every other week,
   weekly Tuesday and Thursday, and monthly first Friday.
+- `HOURLY`, `MINUTELY`, and `SECONDLY` expansion and limiting,
+  `BYSETPOS` inside an hour and a minute, sub-daily `COUNT` against
+  `UNTIL`, and an independent second stepping oracle.
+- `BYYEARDAY` first and last day, day 60 moving between February 29 and
+  March 1, day 366 only in leap years, and named rejection where the
+  RFC forbids it.
 - Daylight saving spring forward and fall back in `America/New_York` and
   `Europe/London`, gap instances not counted, ambiguous times first.
 - Leap years, month end on the 31st, `BYMONTHDAY=-1`, Friday the 13th,
@@ -180,6 +200,7 @@ The suite is 124 tests. It covers, by name:
 | --- | --- |
 | Test suite runs with one command | `python3 -m unittest discover -s tests -v` |
 | RFC 5545 examples match | `tests/test_rfc_examples.py` |
+| Sub-daily frequencies and `BYYEARDAY` | `tests/test_frequencies.py` |
 | DST gap ignored, not counted | `tests/test_dst.py`, and the March 2026 command above |
 | Hostile input fails loudly | `tests/test_hostile.py`, exit code 2 from the CLI |
 | Trace names the deciding part | `--explain` flag, web Decision trace section |

@@ -30,9 +30,9 @@ class HostileRules(unittest.TestCase):
         self.assert_rejected("FREQ=DAILY;BYMAGIC=1", "BYMAGIC")
 
     def test_unsupported_named_not_ignored(self):
-        self.assert_rejected("FREQ=HOURLY;COUNT=3", "outside the declared")
+        self.assert_rejected("FREQ=YEARLY;BYEASTER=0", "BYEASTER")
         self.assert_rejected("FREQ=YEARLY;BYWEEKNO=20", "BYWEEKNO")
-        self.assert_rejected("FREQ=YEARLY;BYYEARDAY=100", "BYYEARDAY")
+        self.assert_rejected("FREQ=DAILY;BYYEARDAY=100", "BYYEARDAY")
         self.assert_rejected("FREQ=WEEKLY;BYDAY=2TU", "ordinal BYDAY")
 
     def test_duplicate_part_and_value(self):

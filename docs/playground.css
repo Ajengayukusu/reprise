@@ -1,0 +1,332 @@
+/* Reprise playground: a precision instrument on light paper.
+ * Ink on ruled paper, one kept accent, one dropped accent,
+ * monospace wherever the rule itself is speaking. */
+
+:root {
+  --paper: #faf7f0;
+  --paper-deep: #f1ebdd;
+  --ink: #1c1a15;
+  --ink-soft: #4c4638;
+  --rule-line: #d8d0bc;
+  --kept: #14663c;
+  --kept-bg: #e3f0e4;
+  --dropped: #a8321f;
+  --dropped-bg: #f7e6e0;
+  --focus: #14663c;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia,
+    "Times New Roman", serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background:
+    repeating-linear-gradient(to bottom, transparent 0 31px,
+      rgba(28, 26, 21, 0.045) 31px 32px),
+    var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.masthead {
+  border-bottom: 3px double var(--ink);
+  padding: 2.6rem 1.25rem 1.8rem;
+}
+.masthead-inner, main, footer {
+  max-width: 880px;
+  margin: 0 auto;
+}
+main { padding: 0 1.25rem 2rem; }
+footer {
+  padding: 1.4rem 1.25rem 2.6rem;
+  border-top: 1px solid var(--rule-line);
+  color: var(--ink-soft);
+  font-size: 0.92rem;
+}
+
+.kicker {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  margin: 0 0 0.4rem;
+}
+h1 {
+  font-family: var(--serif);
+  font-size: clamp(2.6rem, 8vw, 4.2rem);
+  line-height: 1.02;
+  margin: 0 0 0.8rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.lede {
+  font-family: var(--serif);
+  font-size: 1.18rem;
+  line-height: 1.6;
+  max-width: 38rem;
+  margin: 0 0 1rem;
+}
+.masthead-links { font-family: var(--mono); font-size: 0.9rem; margin: 0; }
+a { color: var(--kept); text-underline-offset: 2px; }
+a:hover { color: var(--ink); }
+
+.block {
+  padding: 1.9rem 0 0.4rem;
+  border-bottom: 1px solid var(--rule-line);
+}
+.block:last-child { border-bottom: none; }
+h2 {
+  font-family: var(--serif);
+  font-size: 1.45rem;
+  font-weight: 600;
+  margin: 0 0 1rem;
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+}
+.step {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  border: 1.5px solid var(--ink);
+  border-radius: 50%;
+  width: 1.7rem;
+  height: 1.7rem;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform: translateY(0.25rem);
+}
+
+.presets { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
+.preset, .chip, .more {
+  font-family: var(--sans);
+  font-size: 0.92rem;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  padding: 0.42rem 0.95rem;
+  cursor: pointer;
+}
+.preset:hover, .chip:hover, .more:hover { background: var(--paper-deep); }
+.chip.is-on { background: var(--ink); color: var(--paper); }
+
+.fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem 1.25rem;
+}
+.field-wide { grid-column: 1 / -1; }
+.field label {
+  display: block;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  margin-bottom: 0.3rem;
+}
+.field input, .field select {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 1rem;
+  color: var(--ink);
+  background: #fffdf7;
+  border: 1.5px solid var(--ink);
+  border-radius: 3px;
+  padding: 0.55rem 0.7rem;
+}
+.hint { color: var(--ink-soft); font-size: 0.85rem; margin: 0.3rem 0 0; }
+
+.run {
+  font-family: var(--mono);
+  font-size: 1rem;
+  background: var(--ink);
+  color: var(--paper);
+  border: 1.5px solid var(--ink);
+  border-radius: 3px;
+  padding: 0.6rem 1.6rem;
+  margin: 1.1rem 0 1rem;
+  cursor: pointer;
+}
+.run:hover { background: var(--kept); border-color: var(--kept); }
+.run-secondary { margin: 0; }
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.error {
+  font-family: var(--mono);
+  background: var(--dropped-bg);
+  border-left: 4px solid var(--dropped);
+  color: var(--ink);
+  padding: 0.7rem 1rem;
+  margin: 0 0 1rem;
+  overflow-wrap: anywhere;
+}
+
+.summary { font-family: var(--mono); font-size: 0.95rem; margin: 0 0 0.6rem; }
+
+.strip { margin: 1.2rem 0 0.2rem; }
+.strip-axis {
+  position: relative;
+  height: 34px;
+  border-bottom: 2px solid var(--ink);
+  background:
+    repeating-linear-gradient(to right, transparent 0 39px,
+      rgba(28, 26, 21, 0.14) 39px 40px);
+}
+.tick {
+  position: absolute;
+  bottom: 0;
+  width: 3px;
+  margin-left: -1.5px;
+}
+.tick.accepted { height: 30px; background: var(--kept); }
+.tick.rejected { height: 13px; background: var(--dropped); opacity: 0.75; }
+.strip-labels {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+  padding-top: 0.25rem;
+}
+.strip-legend {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+  margin: 0.4rem 0 1rem;
+}
+.legend-kept, .legend-dropped {
+  display: inline-block;
+  width: 3px;
+  vertical-align: baseline;
+  margin: 0 0.3rem 0 0.8rem;
+}
+.legend-kept { height: 14px; background: var(--kept); }
+.legend-dropped { height: 8px; background: var(--dropped); }
+
+.occurrences {
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+  columns: 2;
+  column-gap: 2.5rem;
+}
+.occurrences li {
+  break-inside: avoid;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.55rem;
+  padding: 0.32rem 0;
+  border-bottom: 1px dotted var(--rule-line);
+}
+.occ-number {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+.when { font-family: var(--mono); font-size: 0.98rem; font-weight: 600; }
+.source {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  color: var(--kept);
+  border: 1px solid var(--kept);
+  border-radius: 2px;
+  padding: 0.05rem 0.35rem;
+}
+.note { font-size: 0.85rem; color: var(--ink-soft); font-style: italic; }
+.empty { color: var(--ink-soft); font-style: italic; }
+
+.why-form {
+  display: flex;
+  gap: 1rem;
+  align-items: end;
+  flex-wrap: wrap;
+}
+.why-form .field { flex: 1 1 260px; }
+.why-answer {
+  font-family: var(--mono);
+  font-size: 0.98rem;
+  padding: 0.8rem 1rem;
+  margin: 1rem 0;
+  overflow-wrap: anywhere;
+  min-height: 1.2em;
+}
+.why-answer.accepted {
+  background: var(--kept-bg);
+  border-left: 4px solid var(--kept);
+}
+.why-answer.rejected {
+  background: var(--dropped-bg);
+  border-left: 4px solid var(--dropped);
+}
+
+.trace-intro { color: var(--ink-soft); margin: 0 0 0.9rem; }
+.chips { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.trace-scroll { overflow-x: auto; }
+.trace-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+.trace-table th {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-align: left;
+  border-bottom: 2px solid var(--ink);
+  padding: 0.4rem 0.6rem 0.4rem 0;
+}
+.trace-table td {
+  border-bottom: 1px solid var(--rule-line);
+  padding: 0.42rem 0.6rem 0.42rem 0;
+  vertical-align: top;
+}
+.trace-table .candidate, .trace-table .reason {
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+.trace-table .why { color: var(--ink-soft); }
+.verdict { font-family: var(--mono); font-size: 0.82rem; font-weight: 700; }
+.verdict.accepted { color: var(--kept); }
+.verdict.rejected { color: var(--dropped); }
+.trace-count { font-family: var(--mono); font-size: 0.85rem; color: var(--ink-soft); }
+.more { margin-bottom: 1.2rem; }
+
+.subset p { max-width: 44rem; }
+.subset code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  background: var(--paper-deep);
+  padding: 0.05rem 0.3rem;
+  border-radius: 2px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .fields { grid-template-columns: 1fr; }
+  .occurrences { columns: 1; }
+  .masthead { padding-top: 1.8rem; }
+  .lede { font-size: 1.05rem; }
+  .trace-table { font-size: 0.82rem; }
+  .trace-table .candidate, .trace-table .reason {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .trace-table .why { min-width: 10rem; }
+}

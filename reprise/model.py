@@ -29,6 +29,7 @@ class Rule:
     count: int | None = None
     until: date | datetime | None = None
     bymonth: tuple[int, ...] = ()
+    byyearday: tuple[int, ...] = ()
     bymonthday: tuple[int, ...] = ()
     byday: tuple[ByDay, ...] = ()
     bysetpos: tuple[int, ...] = ()
@@ -48,6 +49,8 @@ class Rule:
             parts.append("UNTIL=" + _format_until(self.until))
         if self.bymonth:
             parts.append("BYMONTH=" + ",".join(map(str, self.bymonth)))
+        if self.byyearday:
+            parts.append("BYYEARDAY=" + ",".join(map(str, self.byyearday)))
         if self.bymonthday:
             parts.append("BYMONTHDAY=" + ",".join(map(str, self.bymonthday)))
         if self.byday:

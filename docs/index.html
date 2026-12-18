@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reprise playground: why is this date in, or out?</title>
+<meta name="description" content="Expand a recurring schedule and see every candidate date kept or dropped, with the exact rule part that decided it. Runs entirely in your browser.">
+<link rel="stylesheet" href="playground.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="masthead-inner">
+    <p class="kicker">Code Olympics Winter Championship 2026, Precision</p>
+    <h1>Reprise</h1>
+    <p class="lede">Recurring schedules go wrong quietly. Payday lands a
+    week early, a shift rotation skips a weekend, a 02:30 meeting
+    vanishes on the day the clocks jump. Every calendar tool tells you
+    the dates it picked. Reprise tells you <em>why</em> the date you
+    expected is not there.</p>
+    <p class="masthead-links">
+      <a href="https://github.com/Ajengayukusu/reprise">Source and full engine on GitHub</a>
+      <span aria-hidden="true">/</span>
+      <a href="demo.mp4">59 second demo video</a>
+    </p>
+  </div>
+</header>
+
+<main>
+  <section aria-labelledby="presets-heading" class="block">
+    <h2 id="presets-heading"><span class="step">1</span> Real cases, one click</h2>
+    <div id="presets" class="presets"></div>
+  </section>
+
+  <section aria-labelledby="rule-heading" class="block">
+    <h2 id="rule-heading"><span class="step">2</span> The rule</h2>
+    <form id="expand-form">
+      <div class="fields">
+        <div class="field">
+          <label for="dtstart">DTSTART</label>
+          <input id="dtstart" name="dtstart" type="text" spellcheck="false"
+                 autocomplete="off" value="2026-01-30T09:00">
+          <p class="hint">ISO or iCalendar form, for example 2026-01-30T09:00</p>
+        </div>
+        <div class="field">
+          <label for="tzid">Time zone</label>
+          <select id="tzid" name="tzid">
+            <option value="">Floating local time</option>
+            <option value="UTC">UTC</option>
+            <option value="Asia/Jakarta" selected>Asia/Jakarta</option>
+            <option value="Asia/Kathmandu">Asia/Kathmandu</option>
+            <option value="America/New_York">America/New_York</option>
+            <option value="Europe/London">Europe/London</option>
+            <option value="Australia/Lord_Howe">Australia/Lord_Howe</option>
+            <option value="Pacific/Auckland">Pacific/Auckland</option>
+          </select>
+          <p class="hint">Wall clock stays fixed across daylight saving changes</p>
+        </div>
+        <div class="field field-wide">
+          <label for="rrule">RRULE</label>
+          <input id="rrule" name="rrule" type="text" spellcheck="false"
+                 autocomplete="off" value="FREQ=MONTHLY;BYDAY=-1FR;COUNT=6">
+          <p class="hint">Last Friday of the month, six times. Edit it and expand again.</p>
+        </div>
+      </div>
+      <button id="run" type="submit" class="run">Expand rule</button>
+      <p id="error" class="error" role="alert" hidden></p>
+    </form>
+  </section>
+
+  <section aria-labelledby="occ-heading" class="block">
+    <h2 id="occ-heading"><span class="step">3</span> Occurrences</h2>
+    <p id="summary" class="summary" aria-live="polite"></p>
+    <div id="strip" class="strip" aria-hidden="true"></div>
+    <p class="strip-legend" aria-hidden="true">
+      <span class="legend-kept"></span> kept
+      <span class="legend-dropped"></span> dropped candidate
+    </p>
+    <ol id="occurrences" class="occurrences"></ol>
+    <p id="occ-empty" class="empty" hidden>No occurrences. The trace below says why.</p>
+  </section>
+
+  <section aria-labelledby="why-heading" class="block why-block">
+    <h2 id="why-heading"><span class="step">4</span> Why is this date in, or out?</h2>
+    <form id="why-form" class="why-form">
+      <div class="field">
+        <label for="candidate">Candidate date and time</label>
+        <input id="candidate" name="candidate" type="text" spellcheck="false"
+               autocomplete="off" value="2026-02-20T09:00">
+      </div>
+      <button type="submit" class="run run-secondary">Ask</button>
+    </form>
+    <p id="why-answer" class="why-answer" aria-live="polite"></p>
+  </section>
+
+  <section aria-labelledby="trace-heading" class="block">
+    <h2 id="trace-heading"><span class="step">5</span> Decision trace</h2>
+    <p class="trace-intro">Every candidate the rule considered, kept or
+    dropped, with the first rule part that decided it.</p>
+    <div class="chips" role="group" aria-label="Filter trace by verdict">
+      <button type="button" class="chip is-on" data-filter="all" aria-pressed="true">All candidates</button>
+      <button type="button" class="chip" data-filter="accepted" aria-pressed="false">Kept</button>
+      <button type="button" class="chip" data-filter="rejected" aria-pressed="false">Dropped</button>
+    </div>
+    <div class="trace-scroll">
+      <table class="trace-table">
+        <thead>
+          <tr>
+            <th scope="col">Candidate</th>
+            <th scope="col">Verdict</th>
+            <th scope="col">Decided by</th>
+            <th scope="col">Detail</th>
+          </tr>
+        </thead>
+        <tbody id="trace"></tbody>
+      </table>
+    </div>
+    <p id="trace-empty" class="empty">The trace appears here after a run.</p>
+    <p id="trace-count" class="trace-count"></p>
+    <button type="button" id="trace-more" class="more" hidden>Show all candidates</button>
+  </section>
+
+  <section aria-labelledby="subset-heading" class="block subset">
+    <h2 id="subset-heading">What this page runs, stated plainly</h2>
+    <p>This playground is a JavaScript port of a declared subset of the
+    Python engine, running entirely in your browser with no server and
+    no external assets. Supported here:
+    <code>FREQ=YEARLY, MONTHLY, WEEKLY, DAILY, HOURLY</code> with
+    <code>INTERVAL</code>, <code>COUNT</code>, <code>UNTIL</code>,
+    <code>BYMONTH</code>, <code>BYMONTHDAY</code>, <code>BYDAY</code>
+    including ordinals such as <code>-1FR</code>, <code>BYSETPOS</code>,
+    <code>BYHOUR</code>, <code>BYMINUTE</code>, <code>BYSECOND</code>,
+    and <code>WKST</code>, in the time zones listed above, years 1900
+    to 2200. A differential test in the repository
+    (<code>tests/test_playground.py</code>) runs this exact code
+    against the Python engine on a battery of expansions and why
+    verdicts and requires identical answers.</p>
+    <p>Anything outside the subset, such as <code>FREQ=MINUTELY</code>,
+    <code>FREQ=SECONDLY</code>, <code>BYYEARDAY</code>,
+    <code>EXDATE</code>, <code>RDATE</code>, or an <code>.ics</code>
+    file, is rejected by name on this page rather than answered
+    approximately. The full engine covers those:
+    <code>python3 -m reprise expand</code> from the
+    <a href="https://github.com/Ajengayukusu/reprise">repository</a>,
+    standard library only, with the test suite as proof.</p>
+    <p>Daylight saving policy, same as the engine: a generated local
+    time that does not exist is ignored and does not count toward
+    <code>COUNT</code> (RFC 5545 section 3.3.10); a local time that
+    happens twice resolves to its first occurrence. Impossible dates
+    are skipped, never moved: a monthly series on the 31st skips
+    February.</p>
+  </section>
+</main>
+
+<footer>
+  <p>Reprise, Precision lane. Python engine, CLI, web timeline, and
+  this playground share one contract: every date kept or dropped names
+  the rule part that decided it.</p>
+</footer>
+
+<script src="playground.js"></script>
+</body>
+</html>

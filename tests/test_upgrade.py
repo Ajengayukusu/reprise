@@ -313,7 +313,7 @@ class MutationKillers(unittest.TestCase):
         self.assertTrue(any("position 1 of 22" in d for d in details))
 
     def test_unsupported_subset_named(self):
-        for rule in ("FREQ=MINUTELY;COUNT=2", "FREQ=SECONDLY;COUNT=2",
+        for rule in ("FREQ=YEARLY;BYWEEKNO=20;COUNT=2",
                      "FREQ=YEARLY;BYEASTER=0;COUNT=2",
                      "FREQ=DAILY;BYDAY=2TU;COUNT=2"):
             with self.subTest(rule=rule):

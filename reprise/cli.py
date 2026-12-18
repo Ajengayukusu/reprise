@@ -155,8 +155,8 @@ def _cmd_expand(args) -> int:
         print(f"... stopped at --limit {args.limit}, more occurrences "
               "exist", file=sys.stderr)
     elif result.end_reason == "no_occurrence":
-        print("... no occurrence found: the pattern cannot occur, "
-              "stopped after a century with no instance", file=sys.stderr)
+        print("... no occurrence found: the pattern cannot occur on "
+              "the INTERVAL grid, stopped scanning", file=sys.stderr)
     if args.explain:
         print("\nTrace, why each candidate was accepted or rejected:")
         for entry in result.trace:
