@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reprise, the recurrence rule engine that explains itself</title>
+<meta name="description" content="Expand iCalendar recurrence rules and see why every candidate date was accepted or rejected.">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 48 48" role="img" aria-label="Reprise mark">
+      <circle cx="24" cy="24" r="19" fill="none" stroke="currentColor" stroke-width="2.5"/>
+      <path d="M24 10v14l10 6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+      <circle cx="24" cy="24" r="2.6" fill="currentColor"/>
+      <path d="M38 8l3 6-7 1" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div>
+      <h1>Reprise</h1>
+      <p class="tagline">The recurrence rule engine that explains itself.</p>
+    </div>
+  </div>
+  <p class="lane">Code Olympics Winter 2026 · Precision lane</p>
+</header>
+
+<main>
+  <section class="sheet" aria-labelledby="try-heading">
+    <h2 id="try-heading">Try a rule</h2>
+    <div class="presets" id="presets" role="group" aria-label="Example rules"></div>
+    <form id="expand-form" novalidate>
+      <label>
+        <span>DTSTART</span>
+        <input id="dtstart" name="dtstart" type="text" spellcheck="false"
+               value="2026-01-30T09:00" autocomplete="off">
+      </label>
+      <label>
+        <span>Time zone (IANA, optional)</span>
+        <input id="tzid" name="tzid" type="text" spellcheck="false"
+               value="Asia/Jakarta" autocomplete="off"
+               placeholder="America/New_York">
+      </label>
+      <label class="wide">
+        <span>RRULE</span>
+        <input id="rrule" name="rrule" type="text" spellcheck="false"
+               value="FREQ=MONTHLY;BYDAY=-1FR;COUNT=6" autocomplete="off">
+      </label>
+      <label>
+        <span>EXDATE, one per line (optional)</span>
+        <textarea id="exdates" rows="2" spellcheck="false"></textarea>
+      </label>
+      <label>
+        <span>RDATE, one per line (optional)</span>
+        <textarea id="rdates" rows="2" spellcheck="false"></textarea>
+      </label>
+      <div class="actions">
+        <button type="submit" id="run">Expand rule</button>
+        <p class="hint">Wrong input fails loudly, with the offending part named.</p>
+      </div>
+    </form>
+    <p class="error" id="error" role="alert" hidden></p>
+  </section>
+
+  <section class="sheet" aria-labelledby="occ-heading">
+    <div class="sheet-head">
+      <h2 id="occ-heading">Occurrences</h2>
+      <p class="summary" id="summary">Run a rule to see its dates.</p>
+    </div>
+    <ol class="strip" id="occurrences"></ol>
+    <p class="empty" id="occ-empty">Nothing yet. The first example is loaded above.</p>
+  </section>
+
+  <section class="sheet" aria-labelledby="trace-heading">
+    <div class="sheet-head">
+      <h2 id="trace-heading">Decision trace</h2>
+      <p class="summary">Every candidate, kept or dropped, with the rule part that decided it.</p>
+    </div>
+    <div class="trace-tools">
+      <button type="button" class="chip is-on" data-filter="all">All</button>
+      <button type="button" class="chip" data-filter="accepted">Kept</button>
+      <button type="button" class="chip" data-filter="rejected">Dropped</button>
+    </div>
+    <table class="ledger">
+      <thead>
+        <tr><th scope="col">Candidate</th><th scope="col">Verdict</th>
+            <th scope="col">Decided by</th><th scope="col">Why</th></tr>
+      </thead>
+      <tbody id="trace"></tbody>
+    </table>
+    <p class="empty" id="trace-empty">The trace appears here after a run.</p>
+  </section>
+
+  <section class="sheet notes" aria-labelledby="notes-heading">
+    <h2 id="notes-heading">How to judge this</h2>
+    <ul>
+      <li>Tests, one command: <code>python3 -m unittest discover -s tests -v</code></li>
+      <li>CLI: <code>python3 -m reprise expand --dtstart 20261219T090000 --tz Asia/Jakarta --rrule 'FREQ=WEEKLY;COUNT=4' --explain</code></li>
+      <li>A generated local time inside a daylight saving gap is ignored and not counted, RFC 5545 section 3.3.10. An ambiguous time uses its first occurrence.</li>
+      <li>Unsupported rule parts are rejected by name, never silently ignored. The README declares the exact subset.</li>
+    </ul>
+  </section>
+</main>
+
+<footer>
+  <p>Reprise · Precision lane · Python standard library only, no install step.</p>
+</footer>
+<script src="/app.js"></script>
+</body>
+</html>

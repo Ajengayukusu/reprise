@@ -1,0 +1,200 @@
+"""Command line interface. Exit code 0 means success, 2 means the input
+was rejected with a named error printed to stderr. Nothing here tracebacks
+on user input."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .engine import conflicts, expand, next_after
+from .errors import RepriseError
+from .parser import build_schedule, parse_datetime_value, parse_ics
+
+EXAMPLE = (
+    "example: python3 -m reprise expand --dtstart 20261219T090000 "
+    "--tz Asia/Jakarta --rrule 'FREQ=WEEKLY;BYDAY=SA;COUNT=4' --explain"
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.handler(args)
+    except RepriseError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except BrokenPipeError:
+        return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="reprise",
+        description="Reprise: a recurrence rule engine that explains "
+                    "every date it accepts or rejects.",
+        epilog=EXAMPLE,
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    expand_cmd = sub.add_parser("expand", help="expand a rule into dates")
+    _schedule_args(expand_cmd)
+    expand_cmd.add_argument("--limit", type=int, default=100)
+    expand_cmd.add_argument("--explain", action="store_true",
+                            help="also print the per-candidate trace")
+    expand_cmd.add_argument("--json", action="store_true")
+    expand_cmd.set_defaults(handler=_cmd_expand)
+
+    next_cmd = sub.add_parser("next", help="first occurrence after a moment")
+    _schedule_args(next_cmd)
+    next_cmd.add_argument("--after", required=True,
+                          help="moment such as 2026-12-25T00:00:00+07:00")
+    next_cmd.add_argument("--json", action="store_true")
+    next_cmd.set_defaults(handler=_cmd_next)
+
+    check_cmd = sub.add_parser("check", help="validate a rule and summarise it")
+    _schedule_args(check_cmd)
+    check_cmd.set_defaults(handler=_cmd_check)
+
+    conflict_cmd = sub.add_parser(
+        "conflicts", help="overlaps between two schedules")
+    conflict_cmd.add_argument("--ics", required=True, help="first .ics file")
+    conflict_cmd.add_argument("--ics2", required=True, help="second .ics file")
+    conflict_cmd.add_argument("--duration", type=int, default=60,
+                              help="minutes each occurrence lasts")
+    conflict_cmd.add_argument("--limit", type=int, default=200)
+    conflict_cmd.add_argument("--json", action="store_true")
+    conflict_cmd.set_defaults(handler=_cmd_conflicts)
+
+    serve_cmd = sub.add_parser("serve", help="run the web timeline")
+    serve_cmd.add_argument("--host", default="127.0.0.1")
+    serve_cmd.add_argument("--port", type=int, default=8765)
+    serve_cmd.set_defaults(handler=_cmd_serve)
+    return parser
+
+
+def _schedule_args(cmd) -> None:
+    cmd.add_argument("--dtstart", help="20261219T090000 or 2026-12-19T09:00")
+    cmd.add_argument("--tz", help="IANA zone such as America/New_York")
+    cmd.add_argument("--rrule", help="for example FREQ=MONTHLY;BYDAY=-1FR")
+    cmd.add_argument("--exdate", action="append", default=[],
+                     help="excluded date-time, repeatable")
+    cmd.add_argument("--rdate", action="append", default=[],
+                     help="added date-time, repeatable")
+    cmd.add_argument("--ics", help="read one VEVENT from this .ics file, "
+                                   "or - for stdin")
+
+
+def _schedule_from(args):
+    if getattr(args, "ics", None):
+        text = sys.stdin.read() if args.ics == "-" else _read_file(args.ics)
+        return parse_ics(text)
+    if not args.dtstart or not args.rrule:
+        raise RepriseError(
+            "give --dtstart and --rrule, or --ics FILE. " + EXAMPLE,
+            part="arguments",
+        )
+    return build_schedule(args.dtstart, args.rrule, tzid=args.tz,
+                          exdate_texts=args.exdate, rdate_texts=args.rdate)
+
+
+def _read_file(path: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RepriseError(f"cannot read {path}: {exc.strerror}",
+                           part="ics") from exc
+    except UnicodeDecodeError as exc:
+        raise RepriseError(f"{path} is not UTF-8 text", part="ics") from exc
+
+
+def _cmd_expand(args) -> int:
+    schedule = _schedule_from(args)
+    result = expand(schedule, limit=args.limit,
+                    trace_limit=500 if args.explain else 0)
+    if args.json:
+        payload = result.to_dict()
+        payload["rule"] = schedule.rule.describe()
+        payload["dtstart"] = schedule.dtstart.isoformat()
+        payload["tzid"] = schedule.tzid
+        print(json.dumps(payload, indent=2))
+        return 0
+    for occurrence in result.occurrences:
+        notes = f"  ({'; '.join(occurrence.notes)})" if occurrence.notes else ""
+        print(f"{occurrence.start.isoformat()}  {occurrence.source}{notes}")
+    if result.truncated:
+        print(f"... truncated at --limit {args.limit}, more occurrences "
+              "exist", file=sys.stderr)
+    if args.explain:
+        print("\nTrace, why each candidate was accepted or rejected:")
+        for entry in result.trace:
+            mark = "keep" if entry.status == "accepted" else "drop"
+            print(f"  {mark}  {entry.candidate}  [{entry.reason}] "
+                  f"{entry.detail}")
+        if result.trace_truncated:
+            print("  ... trace truncated, raise the limit in the API",
+                  file=sys.stderr)
+    return 0
+
+
+def _cmd_next(args) -> int:
+    schedule = _schedule_from(args)
+    after = parse_datetime_value(args.after, part="after")
+    if not hasattr(after, "hour"):
+        raise RepriseError("--after needs a date-time, not only a date",
+                           part="after")
+    found = next_after(schedule, after)
+    if args.json:
+        print(json.dumps(
+            {"next": found.to_dict() if found else None}, indent=2))
+    elif found:
+        print(found.start.isoformat())
+    else:
+        print("no further occurrence, the series has ended")
+    return 0
+
+
+def _cmd_check(args) -> int:
+    schedule = _schedule_from(args)
+    result = expand(schedule, limit=5, trace_limit=0)
+    print("valid schedule")
+    print(f"  discipline subset: FREQ={schedule.rule.freq}")
+    print(f"  dtstart: {schedule.dtstart.isoformat()}"
+          f"{' ' + schedule.tzid if schedule.tzid else ''}")
+    print(f"  rule: {schedule.rule.describe()}")
+    print(f"  exdates: {len(schedule.exdates)}, "
+          f"rdates: {len(schedule.rdates)}")
+    print("  first occurrences:")
+    for occurrence in result.occurrences:
+        print(f"    {occurrence.start.isoformat()}")
+    return 0
+
+
+def _cmd_conflicts(args) -> int:
+    first = parse_ics(_read_file(args.ics))
+    second = parse_ics(_read_file(args.ics2))
+    found = conflicts(first, second, duration_minutes=args.duration,
+                      limit=args.limit)
+    if args.json:
+        print(json.dumps({"conflicts": found}, indent=2))
+    elif found:
+        for item in found:
+            print(f"conflict: {item['first']} overlaps {item['second']} "
+                  f"({item['duration_minutes']} minutes each)")
+    else:
+        print("no conflicts in the expanded range")
+    return 0
+
+
+def _cmd_serve(args) -> int:
+    from .web import serve
+
+    serve(args.host, args.port)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
