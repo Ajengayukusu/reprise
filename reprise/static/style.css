@@ -118,3 +118,5 @@ footer { max-width: 1080px; margin: 0 auto; padding: 0 1.25rem 2.2rem; color: va
   .ledger .why { display: none; }
   .ledger th.why { display: none; }
 }
+
+.trace-more { display: flex; gap: .8rem; align-items: center; margin: .8rem 0 0; }

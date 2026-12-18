@@ -5,6 +5,8 @@ const errorBox = document.getElementById("error");
 const runButton = document.getElementById("run");
 let lastTrace = [];
 let traceFilter = "all";
+let traceExpanded = false;
+const TRACE_PAGE = 80;
 
 function field(id) {
   return document.getElementById(id).value.trim();
@@ -61,6 +63,7 @@ async function run() {
     }
     renderOccurrences(data);
     lastTrace = data.trace || [];
+    traceExpanded = false;
     renderTrace();
   } catch (err) {
     errorBox.textContent = "Rejected: " + err.message;
@@ -109,10 +112,17 @@ function renderTrace() {
     (entry) => traceFilter === "all" || entry.status === traceFilter
   );
   empty.hidden = rows.length > 0;
+  const visible = traceExpanded ? rows : rows.slice(0, TRACE_PAGE);
+  const more = document.getElementById("trace-more");
+  more.hidden = rows.length <= TRACE_PAGE || traceExpanded;
+  document.getElementById("trace-count").textContent =
+    rows.length > TRACE_PAGE
+      ? "Showing " + visible.length + " of " + rows.length + " candidates."
+      : "";
   empty.textContent = lastTrace.length
     ? "No candidates with this verdict."
     : "The trace appears here after a run.";
-  for (const entry of rows) {
+  for (const entry of visible) {
     const row = document.createElement("tr");
     const candidate = document.createElement("td");
     candidate.className = "candidate";
@@ -131,15 +141,20 @@ function renderTrace() {
   }
 }
 
-document.querySelectorAll(".chip").forEach((chip) => {
+document.querySelectorAll('.chip[data-filter]').forEach((chip) => {
   chip.addEventListener("click", () => {
-    document.querySelectorAll(".chip").forEach((item) =>
+    document.querySelectorAll('.chip[data-filter]').forEach((item) =>
       item.classList.remove("is-on")
     );
     chip.classList.add("is-on");
     traceFilter = chip.dataset.filter;
     renderTrace();
   });
+});
+
+document.getElementById("trace-more").addEventListener("click", () => {
+  traceExpanded = true;
+  renderTrace();
 });
 
 form.addEventListener("submit", (event) => {
