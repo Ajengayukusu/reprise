@@ -16,6 +16,9 @@ about one date directly, and get one answer in rule terms:
 python3 -m reprise why --dtstart 2026-01-30T09:00 --tz Asia/Jakarta \
   --rrule 'FREQ=MONTHLY;BYDAY=-1FR;COUNT=6' --date 2026-02-20T09:00
 # drop  2026-02-20T09:00:00  [BYDAY] FR 2026-02-20 does not match BYDAY=-1FR
+#       20 February 2026 is dropped because the rule asks for the last
+#       Friday of the month, and 20 February 2026 is the third Friday
+#       of February.
 ```
 
 Python 3.9 or newer, standard library only. No install step, no
@@ -26,10 +29,14 @@ package or a system zoneinfo database.
 ![The Reprise web timeline, expanding the last Friday rule](docs/timeline.png)
 
 **Try it in your browser:** [live playground](https://ajengayukusu.github.io/reprise/),
-no install and no server. It runs a declared subset of the engine in
-JavaScript (YEARLY to HOURLY), proven against the Python engine by a
-146 case differential battery in `tests/test_playground.py`; anything
-outside the subset is rejected by name there and covered by the CLI here.
+no install and no server. It runs the engine in JavaScript (every
+frequency YEARLY to SECONDLY, `BYWEEKNO`, `BYYEARDAY`, `BYEASTER`,
+`EXDATE`, `RDATE`, one-VEVENT `.ics` input, and a two-rule compare
+view), proven against the Python engine by a 186 case differential
+battery in `tests/test_playground.py` that requires identical
+occurrences, verdicts, and human explanations. The playground covers
+years 1900 to 2200; outside that it rejects by name and the CLI here
+covers the full range.
 
 **Watch it run:** [59 second demo video](docs/demo.mp4), real CLI output
 and the real web timeline, nothing mocked.
@@ -70,13 +77,16 @@ python3 -m reprise expand --ics examples/weekly-sync.ics --ics-out occurrences.i
 
 Exit code 0 means success. Exit code 2 means the input was rejected, with
 the offending part named on stderr, for example
-`error: BYWEEKNO: BYWEEKNO is outside the declared subset, see README`.
+`error: BYWEEKNO: BYWEEKNO must not be used with FREQ=MONTHLY, only YEARLY (RFC 5545 section 3.3.10)`.
 
 ## What it does
 
 - Parses `RRULE` strictly: `FREQ=YEARLY|MONTHLY|WEEKLY|DAILY|HOURLY|`
   `MINUTELY|SECONDLY`, `INTERVAL`, `COUNT`, `UNTIL`, `BYMONTH`,
-  `BYYEARDAY` (including negative, so `-1` is December 31), `BYMONTHDAY`
+  `BYWEEKNO` (ISO week numbers, negative counts from the last week),
+  `BYYEARDAY` (including negative, so `-1` is December 31),
+  `BYEASTER` (offset from Easter Sunday, a declared extension, see
+  below), `BYMONTHDAY`
   (including negative, so `-1` is the last day), `BYDAY` (including
   ordinals such as `2TU` and `-1FR`), `BYSETPOS`, `BYHOUR`, `BYMINUTE`,
   `BYSECOND`, and `WKST`. A `BY` part at or above the frequency limits
@@ -92,9 +102,15 @@ the offending part named on stderr, for example
   with the candidate position, `INTERVAL` for whole skipped periods,
   `COUNT`, `UNTIL`, `EXDATE`, `DST_GAP`, and every other deciding part.
 - Answers one date directly (`why` command, and "Why is this date in,
-  or out?" in the web timeline), including dates inside periods the
-  rule skips and dates after `COUNT` ran out, which a period trace
-  alone cannot show.
+  or out?" in the web timeline and playground), including dates
+  inside periods the rule skips and dates after `COUNT` ran out,
+  which a period trace alone cannot show. Every verdict also carries
+  a plain human sentence: "20 February 2026 is dropped because the
+  rule asks for the last Friday of the month, and 20 February 2026
+  is the third Friday of February."
+- Compares two rules side by side in the playground, marking the
+  dates only one rule produces, for example payday moving from the
+  25th to the last Friday.
 - Exports occurrences to a plain `.ics` file (`--ics-out`) or JSON.
 - Finds the next occurrence after a moment, and overlaps between two
   schedules.
@@ -145,7 +161,17 @@ dates are refused rather than guessed.
 Reprise implements a declared subset and rejects everything else by name,
 never silently:
 
-- `BYWEEKNO` and `BYEASTER` are not supported.
+- `BYWEEKNO` is supported with `FREQ=YEARLY` only, as RFC 5545
+  requires, with week 1 holding at least four days of the year and
+  starting on `WKST`. Ordinal `BYDAY` with `BYWEEKNO` is rejected,
+  as the RFC requires. Week-year days spill into the neighbouring
+  calendar years and are generated exactly once.
+- `BYEASTER` is not part of RFC 5545. It is the widely implemented
+  extension (python-dateutil) naming a day by offset from Western
+  Easter Sunday, so `BYEASTER=-2,0,1` is Good Friday, Easter Sunday,
+  and Easter Monday. Reprise supports it with `FREQ=YEARLY` only,
+  offsets -366 to 366, and declares it here rather than pretending
+  the RFC defines it.
 - `BYYEARDAY` is supported with `FREQ=YEARLY` (expand) and with
   `HOURLY`, `MINUTELY`, and `SECONDLY` (limit). With `DAILY`, `WEEKLY`,
   or `MONTHLY` it is rejected, as RFC 5545 section 3.3.10 requires.
@@ -168,7 +194,7 @@ never silently:
 
 ## Edge cases, named and tested
 
-The suite is 172 tests. It covers, by name:
+The suite is 197 tests. It covers, by name:
 
 - RFC 5545 worked examples, including daily until, every other week,
   weekly Tuesday and Thursday, and monthly first Friday.
@@ -178,6 +204,16 @@ The suite is 172 tests. It covers, by name:
 - `BYYEARDAY` first and last day, day 60 moving between February 29 and
   March 1, day 366 only in leap years, and named rejection where the
   RFC forbids it.
+- `BYWEEKNO` against known ISO calendars: the RFC week 20 example,
+  week 1 spilling into December, 52 and 53 week years, negative week
+  numbers, Sunday week start, and named rejection outside `YEARLY`.
+- `BYEASTER` against published Easter Sundays (2000, 2024 to 2028,
+  2038), Good Friday, Ash Wednesday, Pentecost, and named rejection
+  outside `YEARLY`.
+- The playground port against this engine on 186 differential cases:
+  expansions including `EXDATE`, `RDATE`, and `.ics` input, why
+  verdicts with identical human explanations, named rejections, and
+  two-rule comparisons.
 - Daylight saving spring forward and fall back in `America/New_York` and
   `Europe/London`, gap instances not counted, ambiguous times first.
 - Leap years, month end on the 31st, `BYMONTHDAY=-1`, Friday the 13th,
@@ -207,6 +243,9 @@ The suite is 172 tests. It covers, by name:
 | Test suite runs with one command | `python3 -m unittest discover -s tests -v` |
 | RFC 5545 examples match | `tests/test_rfc_examples.py` |
 | Sub-daily frequencies and `BYYEARDAY` | `tests/test_frequencies.py` |
+| `BYWEEKNO`, `BYEASTER`, human explanations | `tests/test_weekno_easter.py` |
+| Playground port matches this engine | `tests/test_playground.py`, 186 cases |
+| Two-rule compare | playground section 6, `tests/test_playground.py` |
 | DST gap ignored, not counted | `tests/test_dst.py`, and the March 2026 command above |
 | Hostile input fails loudly | `tests/test_hostile.py`, exit code 2 from the CLI |
 | Trace names the deciding part | `--explain` flag, web Decision trace section |
@@ -235,6 +274,7 @@ reprise/
   cli.py       expand, next, check, conflicts, serve
   web.py       standard library web timeline and JSON API
   static/      timeline page, no external assets
-tests/         RFC examples, DST, hostile input, properties, CLI and web
+tests/         RFC examples, DST, hostile input, properties, CLI, web,
+               week numbers, Easter, playground differential battery
 examples/      sample .ics files for the commands above
 ```

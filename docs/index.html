@@ -59,7 +59,28 @@
           <label for="rrule">RRULE</label>
           <input id="rrule" name="rrule" type="text" spellcheck="false"
                  autocomplete="off" value="FREQ=MONTHLY;BYDAY=-1FR;COUNT=6">
-          <p class="hint">Last Friday of the month, six times. Edit it and expand again.</p>
+          <p class="hint">Last Friday of the month, six times. Every
+          frequency YEARLY to SECONDLY, BYWEEKNO, BYYEARDAY, and
+          BYEASTER (a declared extension) work here too.</p>
+        </div>
+        <div class="field">
+          <label for="exdate">EXDATE, optional</label>
+          <input id="exdate" name="exdate" type="text" spellcheck="false"
+                 autocomplete="off" placeholder="2026-02-27T09:00">
+          <p class="hint">Comma separated exceptions. Exclusions win.</p>
+        </div>
+        <div class="field">
+          <label for="rdate">RDATE, optional</label>
+          <input id="rdate" name="rdate" type="text" spellcheck="false"
+                 autocomplete="off" placeholder="2026-03-01T09:00">
+          <p class="hint">Comma separated additions, merged in.</p>
+        </div>
+        <div class="field field-wide">
+          <label for="ics">Or paste one .ics event, optional</label>
+          <textarea id="ics" name="ics" rows="4" spellcheck="false"
+            placeholder="BEGIN:VEVENT&#10;DTSTART;TZID=Asia/Jakarta:20260130T090000&#10;RRULE:FREQ=MONTHLY;BYDAY=-1FR;COUNT=4&#10;END:VEVENT"></textarea>
+          <p class="hint">When filled, the .ics event is expanded
+          instead of the fields above.</p>
         </div>
       </div>
       <button id="run" type="submit" class="run">Expand rule</button>
@@ -119,29 +140,74 @@
     <button type="button" id="trace-more" class="more" hidden>Show all candidates</button>
   </section>
 
+
+  <section aria-labelledby="compare-heading" class="block">
+    <h2 id="compare-heading"><span class="step">6</span> Compare two rules</h2>
+    <p class="trace-intro">Rule A is the rule above. Rule B is the
+    change you are considering, for example payday moving from the
+    25th to the last Friday. Dates only one rule produces are
+    marked, so the change is visible at a glance.</p>
+    <form id="compare-form">
+      <div class="fields">
+        <div class="field">
+          <label for="dtstart-b">Rule B DTSTART</label>
+          <input id="dtstart-b" name="dtstart-b" type="text"
+                 spellcheck="false" autocomplete="off"
+                 value="2026-01-25T09:00">
+        </div>
+        <div class="field field-wide">
+          <label for="rrule-b">Rule B RRULE</label>
+          <input id="rrule-b" name="rrule-b" type="text"
+                 spellcheck="false" autocomplete="off"
+                 value="FREQ=MONTHLY;COUNT=6">
+          <p class="hint">Rule B uses the same time zone as rule A.</p>
+        </div>
+      </div>
+      <button type="submit" class="run run-secondary">Compare</button>
+      <p id="compare-error" class="error" role="alert" hidden></p>
+    </form>
+    <p id="compare-summary" class="summary" aria-live="polite"></p>
+    <div class="trace-scroll">
+      <table class="trace-table compare-table">
+        <thead>
+          <tr>
+            <th scope="col">Rule A</th>
+            <th scope="col">Rule B</th>
+            <th scope="col">Verdict</th>
+          </tr>
+        </thead>
+        <tbody id="compare-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
   <section aria-labelledby="subset-heading" class="block subset">
     <h2 id="subset-heading">What this page runs, stated plainly</h2>
-    <p>This playground is a JavaScript port of a declared subset of the
-    Python engine, running entirely in your browser with no server and
-    no external assets. Supported here:
-    <code>FREQ=YEARLY, MONTHLY, WEEKLY, DAILY, HOURLY</code> with
+    <p>This playground is a JavaScript port of the Python engine,
+    running entirely in your browser with no server and no external
+    assets. Supported here: every frequency
+    <code>YEARLY</code> to <code>SECONDLY</code>, with
     <code>INTERVAL</code>, <code>COUNT</code>, <code>UNTIL</code>,
-    <code>BYMONTH</code>, <code>BYMONTHDAY</code>, <code>BYDAY</code>
+    <code>BYMONTH</code>, <code>BYWEEKNO</code>,
+    <code>BYYEARDAY</code>, <code>BYEASTER</code> (a declared
+    extension naming a day by offset from Easter Sunday, not part
+    of RFC 5545), <code>BYMONTHDAY</code>, <code>BYDAY</code>
     including ordinals such as <code>-1FR</code>, <code>BYSETPOS</code>,
     <code>BYHOUR</code>, <code>BYMINUTE</code>, <code>BYSECOND</code>,
-    and <code>WKST</code>, in the time zones listed above, years 1900
-    to 2200. A differential test in the repository
+    <code>WKST</code>, <code>EXDATE</code>, <code>RDATE</code>, and
+    one-VEVENT <code>.ics</code> input, in the time zones listed
+    above, years 1900 to 2200. A differential test in the repository
     (<code>tests/test_playground.py</code>) runs this exact code
-    against the Python engine on a battery of expansions and why
-    verdicts and requires identical answers.</p>
-    <p>Anything outside the subset, such as <code>FREQ=MINUTELY</code>,
-    <code>FREQ=SECONDLY</code>, <code>BYYEARDAY</code>,
-    <code>EXDATE</code>, <code>RDATE</code>, or an <code>.ics</code>
-    file, is rejected by name on this page rather than answered
-    approximately. The full engine covers those:
-    <code>python3 -m reprise expand</code> from the
-    <a href="https://github.com/Ajengayukusu/reprise">repository</a>,
-    standard library only, with the test suite as proof.</p>
+    against the Python engine on 186 cases, expansions, why
+    verdicts with their human explanations, named rejections, and
+    rule comparisons, and requires identical answers.</p>
+    <p>Outside that, years beyond 1900 to 2200, multiple VEVENT or
+    RRULE lines, <code>RECURRENCE-ID</code>, and <code>EXRULE</code>
+    are rejected by name on this page rather than answered
+    approximately. The Python engine in the
+    <a href="https://github.com/Ajengayukusu/reprise">repository</a>
+    covers the full year range, standard library only, with the
+    test suite as proof.</p>
     <p>Daylight saving policy, same as the engine: a generated local
     time that does not exist is ignored and does not count toward
     <code>COUNT</code> (RFC 5545 section 3.3.10); a local time that

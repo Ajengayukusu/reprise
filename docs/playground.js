@@ -3,20 +3,24 @@
  * Reprise playground engine: a declared subset of the Python engine,
  * ported to plain JavaScript so the page runs with no server.
  *
- * Supported here: FREQ=YEARLY, MONTHLY, WEEKLY, DAILY, HOURLY;
- * INTERVAL, COUNT, UNTIL, BYMONTH, BYMONTHDAY, BYDAY (including
- * ordinals such as 2TU and -1FR), BYSETPOS, BYHOUR, BYMINUTE,
- * BYSECOND, WKST. Time zones come from Intl. Years 1900 to 2200.
+ * Supported here: every frequency YEARLY to SECONDLY; INTERVAL,
+ * COUNT, UNTIL, BYMONTH, BYWEEKNO, BYYEARDAY, BYEASTER (a declared
+ * extension, not RFC 5545), BYMONTHDAY, BYDAY (including ordinals
+ * such as 2TU and -1FR), BYSETPOS, BYHOUR, BYMINUTE, BYSECOND,
+ * WKST, EXDATE, RDATE, and one-VEVENT .ics input. Time zones come
+ * from Intl. Years 1900 to 2200.
  *
- * Outside this subset (FREQ=MINUTELY, FREQ=SECONDLY, BYYEARDAY,
- * BYWEEKNO, BYEASTER, EXDATE, RDATE, .ics input) is rejected by name
- * with a pointer to the Python CLI, never answered approximately.
+ * Outside this subset (years outside 1900 to 2200, multiple VEVENT
+ * or RRULE lines, RECURRENCE-ID, EXRULE) is rejected by name with
+ * a pointer to the Python CLI, never answered approximately.
  * tests/test_playground.py proves this port against the Python
  * engine on a differential battery of expansions and why verdicts.
  */
 
 const WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
-const PLAYGROUND_FREQS = ["YEARLY", "MONTHLY", "WEEKLY", "DAILY", "HOURLY"];
+const PLAYGROUND_FREQS = ["YEARLY", "MONTHLY", "WEEKLY", "DAILY",
+  "HOURLY", "MINUTELY", "SECONDLY"];
+const SUBDAILY_FREQS = ["HOURLY", "MINUTELY", "SECONDLY"];
 const KNOWN_PARTS = new Set([
   "FREQ", "INTERVAL", "COUNT", "UNTIL", "BYMONTH", "BYYEARDAY",
   "BYMONTHDAY", "BYDAY", "BYSETPOS", "BYHOUR", "BYMINUTE", "BYSECOND",
@@ -311,19 +315,12 @@ function parseRRule(text) {
     if (!name || !value) fail("RRULE", "rule part '" + piece + "' is incomplete");
     if (name in raw) fail(name, "duplicate rule part " + name);
     if (!KNOWN_PARTS.has(name)) fail(name, "unknown rule part " + name);
-    if (name === "BYWEEKNO" || name === "BYEASTER" || name === "BYYEARDAY") {
-      outsideSubset(name, name);
-    }
     raw[name] = value;
   }
   if (!("FREQ" in raw)) fail("FREQ", "FREQ is required");
   const freq = raw.FREQ.toUpperCase();
-  if (freq === "MINUTELY" || freq === "SECONDLY") {
-    outsideSubset("FREQ", "FREQ=" + freq);
-  }
   if (!PLAYGROUND_FREQS.includes(freq)) {
-    fail("FREQ", "FREQ must be one of YEARLY, MONTHLY, WEEKLY, DAILY, " +
-      "HOURLY in the playground");
+    fail("FREQ", "FREQ must be one of " + PLAYGROUND_FREQS.join(", "));
   }
   if ("COUNT" in raw && "UNTIL" in raw) {
     fail("COUNT", "COUNT and UNTIL must not both appear " +
@@ -342,8 +339,26 @@ function parseRRule(text) {
       byday.some((item) => item.ordinal)) {
     fail("BYDAY", "ordinal BYDAY such as 2TU needs FREQ=MONTHLY or FREQ=YEARLY");
   }
-  if ("BYSETPOS" in raw && !["BYMONTH", "BYMONTHDAY", "BYDAY", "BYHOUR",
-      "BYMINUTE", "BYSECOND"].some((name) => name in raw)) {
+  if ("BYYEARDAY" in raw && ["DAILY", "WEEKLY", "MONTHLY"].includes(freq)) {
+    fail("BYYEARDAY", "BYYEARDAY must not be used with FREQ=" + freq +
+      " (RFC 5545 section 3.3.10)");
+  }
+  if ("BYWEEKNO" in raw && freq !== "YEARLY") {
+    fail("BYWEEKNO", "BYWEEKNO must not be used with FREQ=" + freq +
+      ", only YEARLY (RFC 5545 section 3.3.10)");
+  }
+  if ("BYWEEKNO" in raw && byday.some((item) => item.ordinal)) {
+    fail("BYDAY", "ordinal BYDAY such as 2TU must not be used with " +
+      "BYWEEKNO (RFC 5545 section 3.3.10)");
+  }
+  if ("BYEASTER" in raw && freq !== "YEARLY") {
+    fail("BYEASTER", "BYEASTER must not be used with FREQ=" + freq +
+      ", only YEARLY; BYEASTER is a declared extension, not part " +
+      "of RFC 5545");
+  }
+  if ("BYSETPOS" in raw && !["BYMONTH", "BYWEEKNO", "BYYEARDAY",
+      "BYEASTER", "BYMONTHDAY", "BYDAY", "BYHOUR", "BYMINUTE",
+      "BYSECOND"].some((name) => name in raw)) {
     fail("BYSETPOS", "BYSETPOS must be used with another BYxxx part " +
       "(RFC 5545 section 3.3.10)");
   }
@@ -361,6 +376,9 @@ function parseRRule(text) {
     count,
     until: "UNTIL" in raw ? parseDateTimeValue(raw.UNTIL, "UNTIL") : null,
     bymonth: intList(raw.BYMONTH, "BYMONTH", 1, 12, false),
+    byweekno: intList(raw.BYWEEKNO, "BYWEEKNO", -53, 53, true),
+    byyearday: intList(raw.BYYEARDAY, "BYYEARDAY", -366, 366, true),
+    byeaster: intList(raw.BYEASTER, "BYEASTER", -366, 366, false),
     bymonthday: intList(raw.BYMONTHDAY, "BYMONTHDAY", -31, 31, true),
     byday,
     bysetpos: intList(raw.BYSETPOS, "BYSETPOS", -366, 366, true),
@@ -371,7 +389,7 @@ function parseRRule(text) {
   };
 }
 
-function buildSchedule(dtstartText, rruleText, tzid) {
+function buildSchedule(dtstartText, rruleText, tzid, extras) {
   const rule = parseRRule(rruleText);
   const start = parseDateTimeValue(dtstartText, "DTSTART");
   let zone = tzid || null;
@@ -384,6 +402,9 @@ function buildSchedule(dtstartText, rruleText, tzid) {
     }
   }
   if (start.isDate) {
+    if (SUBDAILY_FREQS.includes(rule.freq)) {
+      fail("DTSTART", "FREQ=" + rule.freq + " needs a DATE-TIME DTSTART");
+    }
     if (zone) fail("TZID", "TZID cannot apply to a DATE value");
     if (rule.byhour.length || rule.byminute.length || rule.bysecond.length) {
       fail("DTSTART", "BYHOUR, BYMINUTE, and BYSECOND need a " +
@@ -422,7 +443,66 @@ function buildSchedule(dtstartText, rruleText, tzid) {
       }
     }
   }
-  return { rule, startWall, tzid: zone, isDate: start.isDate };
+  const awareStart = zone !== null;
+  const exdates = [];
+  const rdates = [];
+  const extra = extras || {};
+  for (const [part, values, target] of [
+      ["EXDATE", extra.exdates || [], exdates],
+      ["RDATE", extra.rdates || [], rdates]]) {
+    for (const item of values) {
+      target.push(coerceMoment(item, part, start.isDate, zone, awareStart));
+    }
+  }
+  return { rule, startWall, tzid: zone, isDate: start.isDate,
+    exdates, rdates };
+}
+/* One EXDATE or RDATE value: plain text, or {text, tzid} from an
+ * .ics line. Returns the comparable instant (UTC wall seconds for
+ * aware schedules, wall seconds for floating ones) plus the wall
+ * clock for display. Mirrors parser._coerce_moment. */
+function coerceMoment(item, part, isDate, zone, awareStart) {
+  const text = typeof item === "string" ? item : item.text;
+  const ownTzid = typeof item === "string" ? null : item.tzid;
+  const value = parseDateTimeValue(text, part);
+  if (isDate) {
+    if (ownTzid) fail(part, part + " cannot carry TZID with a DATE DTSTART");
+    if (!value.isDate) fail(part, part + " must be a DATE to match DTSTART");
+    return { comparable: value.wall, wall: value.wall, offset: null };
+  }
+  if (value.isDate) {
+    fail(part, part + " must be a DATE-TIME to match DTSTART");
+  }
+  if (ownTzid) {
+    if (!awareStart) {
+      fail(part, part + " carries TZID but DTSTART is floating, " +
+        "the types must match");
+    }
+    if (value.offset !== null) {
+      fail(part, part + " cannot carry both TZID and a UTC offset");
+    }
+    try {
+      formatter(ownTzid);
+    } catch (err) {
+      fail("TZID", "unknown time zone '" + ownTzid + "'");
+    }
+    const local = localize(ownTzid, value.wall);
+    return { comparable: value.wall - local.offset, wall: value.wall,
+      offset: local.offset, tzid: ownTzid };
+  }
+  if (value.offset !== null && !awareStart) {
+    fail(part, part + " is in UTC but DTSTART is floating, " +
+      "the types must match");
+  }
+  if (value.offset === null && awareStart && !zone) {
+    fail(part, part + " is floating but DTSTART is in UTC, " +
+      "the types must match");
+  }
+  if (value.offset !== null) {
+    return { comparable: value.wall - value.offset,
+      wall: value.wall - value.offset, offset: 0, tzid: "UTC" };
+  }
+  return { comparable: null, wall: value.wall, offset: null };
 }
 function untilComparable(schedule) {
   const until = schedule.rule.until;
@@ -433,6 +513,87 @@ function untilComparable(schedule) {
 
 /* Rule part checks, in the same order the Python engine applies
  * them, so a rejection names the same first deciding part. */
+
+
+/* Week numbers and Easter, mirroring the Python engine. BYWEEKNO
+ * follows RFC 5545 (week 1 holds at least four days of the year,
+ * starting on WKST). BYEASTER is a declared extension naming a day
+ * by offset from Western Easter Sunday. */
+function easterSunday(year) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return daysFromCivil(year, month, day);
+}
+function week1StartDay(year, wkst) {
+  const jan1 = daysFromCivil(year, 1, 1);
+  const jan1Weekday = splitWall(jan1 * 86400).weekday;
+  let start = jan1 - ((jan1Weekday - wkst + 7) % 7);
+  if (jan1 - start > 3) start += 7;
+  return start;
+}
+function weeksInYear(year, wkst) {
+  return Math.floor((week1StartDay(year + 1, wkst) -
+    week1StartDay(year, wkst)) / 7);
+}
+function weekYearOf(dayNumber, wkst) {
+  const year = civilFromDays(dayNumber).year;
+  for (const candidate of [year + 1, year, year - 1]) {
+    if (week1StartDay(candidate, wkst) <= dayNumber) return candidate;
+  }
+  return year;
+}
+function weekNumberOf(dayNumber, year, wkst) {
+  return Math.floor((dayNumber - week1StartDay(year, wkst)) / 7) + 1;
+}
+function attributionYear(schedule, dayNumber) {
+  const rule = schedule.rule;
+  if (rule.byweekno.length) return weekYearOf(dayNumber, rule.wkst);
+  if (rule.byeaster.length) {
+    const year = civilFromDays(dayNumber).year;
+    for (const candidate of [year - 1, year, year + 1]) {
+      if (rule.byeaster.includes(dayNumber - easterSunday(candidate))) {
+        return candidate;
+      }
+    }
+  }
+  return civilFromDays(dayNumber).year;
+}
+function yearPeriodDays(schedule, year) {
+  const rule = schedule.rule;
+  if (rule.byweekno.length) {
+    const first = week1StartDay(year, rule.wkst);
+    const last = week1StartDay(year + 1, rule.wkst) - 1;
+    return Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  }
+  if (rule.byeaster.length) {
+    const easter = easterSunday(year);
+    const first = easter + Math.min(...rule.byeaster);
+    const last = easter + Math.max(...rule.byeaster);
+    return Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  }
+  const months = rule.bymonth.length
+    ? rule.bymonth : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  const days = [];
+  for (const month of months) {
+    const first = daysFromCivil(year, month, 1);
+    for (let i = 0; i < daysInMonth(year, month); i += 1) {
+      days.push(first + i);
+    }
+  }
+  return days;
+}
 
 function monthdayMatches(parts, values) {
   const dim = daysInMonth(parts.year, parts.month);
@@ -467,12 +628,35 @@ function bydayMatches(schedule, parts) {
   }
   return false;
 }
-function dateRejection(schedule, dayNumber) {
+function dateRejection(schedule, dayNumber, periodYear) {
   const rule = schedule.rule;
   const parts = splitWall(dayNumber * 86400);
   const start = splitWall(schedule.startWall);
   if (rule.bymonth.length && !rule.bymonth.includes(parts.month)) {
     return ["BYMONTH", "month " + parts.month + " is not in BYMONTH"];
+  }
+  if (rule.byweekno.length) {
+    const year = periodYear === undefined || periodYear === null
+      ? weekYearOf(dayNumber, rule.wkst) : periodYear;
+    const number = weekNumberOf(dayNumber, year, rule.wkst);
+    const weeks = weeksInYear(year, rule.wkst);
+    const wanted = new Set(rule.byweekno.map((value) =>
+      value > 0 ? value : weeks + value + 1));
+    if (!wanted.has(number)) {
+      return ["BYWEEKNO", "week " + number + " of week-year " + year +
+        " (" + weeks + " weeks) is not in BYWEEKNO=" +
+        rule.byweekno.join(",")];
+    }
+  }
+  if (rule.byyearday.length) {
+    const ordinal = dayNumber - daysFromCivil(parts.year, 1, 1) + 1;
+    const daysInYear = isLeap(parts.year) ? 366 : 365;
+    const wanted = new Set(rule.byyearday.map((value) =>
+      value > 0 ? value : daysInYear + value + 1));
+    if (!wanted.has(ordinal)) {
+      return ["BYYEARDAY", "day " + ordinal + " of " + parts.year +
+        " is not in BYYEARDAY=" + rule.byyearday.join(",")];
+    }
   }
   if (rule.bymonthday.length && !monthdayMatches(parts, rule.bymonthday)) {
     return ["BYMONTHDAY", "day " + parts.day + " is not in BYMONTHDAY"];
@@ -483,8 +667,21 @@ function dateRejection(schedule, dayNumber) {
       formatWall(dayNumber * 86400).slice(0, 10) +
       " does not match BYDAY=" + wanted];
   }
+  if (rule.byeaster.length) {
+    const year = periodYear === undefined || periodYear === null
+      ? attributionYear(schedule, dayNumber) : periodYear;
+    const easter = easterSunday(year);
+    const offset = dayNumber - easter;
+    if (!rule.byeaster.includes(offset)) {
+      return ["BYEASTER", formatWall(dayNumber * 86400).slice(0, 10) +
+        " is " + offset + " days from Easter Sunday " +
+        formatWall(easter * 86400).slice(0, 10) +
+        ", BYEASTER wants " + rule.byeaster.join(",")];
+    }
+  }
   if (rule.freq === "YEARLY" && !rule.byday.length &&
-      !rule.bymonthday.length) {
+      !rule.bymonthday.length && !rule.byyearday.length &&
+      !rule.byweekno.length && !rule.byeaster.length) {
     if (!rule.bymonth.length && parts.month !== start.month) {
       return ["DTSTART_DEFAULT",
         "no BYMONTH given, so the DTSTART month is used"];
@@ -533,6 +730,131 @@ function bysetposIndexes(total, bysetpos) {
  * the wall clock, BYSETPOS over the period survivors, gap times
  * ignored and not counted, ambiguous times at first occurrence. */
 
+
+/* Plain human explanations, mirroring engine.human_explanation:
+ * same verdict, same deciding part, concrete numbers. */
+const MONTH_NAMES = ["January", "February", "March", "April", "May",
+  "June", "July", "August", "September", "October", "November",
+  "December"];
+const WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday",
+  "Friday", "Saturday", "Sunday"];
+const ORDINALS = ["first", "second", "third", "fourth", "fifth"];
+function humanDate(dayNumber) {
+  const parts = civilFromDays(dayNumber);
+  return parts.day + " " + MONTH_NAMES[parts.month - 1] + " " + parts.year;
+}
+function ordinalWord(number) {
+  return number >= 1 && number <= 5 ? ORDINALS[number - 1] : number + "th";
+}
+function humanExplanation(schedule, wall, status, reason, detail) {
+  const rule = schedule.rule;
+  const parts = splitWall(wall);
+  const when = humanDate(parts.days);
+  const kept = status === "accepted";
+  const verb = kept ? "is kept" : "is dropped";
+  if (reason === "BYDAY" && rule.byday.length) {
+    const wanted = rule.byday.map((item) => {
+      const name = WEEKDAY_NAMES[item.weekday];
+      if (item.ordinal === null) return "every " + name;
+      if (item.ordinal > 0) {
+        return "the " + ordinalWord(item.ordinal) + " " + name;
+      }
+      if (item.ordinal === -1) return "the last " + name;
+      return "the " + ordinalWord(-item.ordinal) + " " + name +
+        " from the end";
+    }).join(" or ");
+    const scope = (rule.freq === "MONTHLY" || rule.freq === "YEARLY") &&
+      rule.byday.some((item) => item.ordinal) ? " of the month" : "";
+    const position = Math.floor((parts.day - 1) / 7) + 1;
+    return when + " " + verb + " because the rule asks for " + wanted +
+      scope + ", and " + when + " is the " + ordinalWord(position) +
+      " " + WEEKDAY_NAMES[parts.weekday] + " of " +
+      MONTH_NAMES[parts.month - 1] + ".";
+  }
+  if (reason === "BYWEEKNO" || (kept && rule.byweekno.length)) {
+    const year = weekYearOf(parts.days, rule.wkst);
+    const number = weekNumberOf(parts.days, year, rule.wkst);
+    const weeks = weeksInYear(year, rule.wkst);
+    return when + " " + verb + " because it falls in week " + number +
+      " of week-year " + year + ", which has " + weeks +
+      " weeks, and the rule names week " + rule.byweekno.join(", ") + ".";
+  }
+  if (reason === "BYEASTER" || (kept && rule.byeaster.length)) {
+    const year = attributionYear(schedule, parts.days);
+    const easter = easterSunday(year);
+    const offset = parts.days - easter;
+    let relation;
+    if (offset === 0) {
+      relation = "it is Easter Sunday itself (" + humanDate(easter) + ")";
+    } else if (offset < 0) {
+      relation = "it is " + (-offset) + " day" +
+        (offset !== -1 ? "s" : "") + " before Easter Sunday (" +
+        humanDate(easter) + ")";
+    } else {
+      relation = "it is " + offset + " day" + (offset !== 1 ? "s" : "") +
+        " after Easter Sunday (" + humanDate(easter) + ")";
+    }
+    return when + " " + verb + " because " + relation +
+      ", and the rule names offset " + rule.byeaster.join(", ") + ".";
+  }
+  if (reason === "BYMONTHDAY") {
+    return when + " " + verb + " because the rule names day " +
+      rule.bymonthday.join(", ") + " of the month, and this is day " +
+      parts.day + ".";
+  }
+  if (reason === "BYMONTH") {
+    return when + " " + verb + " because the rule only runs in " +
+      rule.bymonth.map((value) => MONTH_NAMES[value - 1]).join(", ") +
+      ", and this is " + MONTH_NAMES[parts.month - 1] + ".";
+  }
+  if (reason === "BYYEARDAY") {
+    const ordinal = parts.days - daysFromCivil(parts.year, 1, 1) + 1;
+    return when + " " + verb + " because it is day " + ordinal +
+      " of " + parts.year + ", and the rule names day " +
+      rule.byyearday.join(", ") + ".";
+  }
+  if (reason === "BYSETPOS") {
+    return when + " " + verb + " because " + detail + ".";
+  }
+  if (reason === "COUNT") {
+    return when + " " + verb + " because the rule already produced " +
+      "its " + rule.count + " occurrences before this date.";
+  }
+  if (reason === "UNTIL") {
+    return when + " " + verb + " because it is after the rule end date.";
+  }
+  if (reason === "INTERVAL") {
+    return when + " " + verb + " because the rule only visits one " +
+      rule.freq.toLowerCase() + " period in every " + rule.interval +
+      ", and this period is skipped.";
+  }
+  if (reason === "EXDATE") {
+    return when + " " + verb + " because it is listed as an exception.";
+  }
+  if (reason === "RDATE") {
+    return when + " " + verb + " because it was added explicitly.";
+  }
+  if (reason === "DST_GAP") {
+    return when + " " + verb + " because that local time never " +
+      "happens in " + schedule.tzid +
+      ": the clocks jump forward over it.";
+  }
+  if (reason === "BEFORE_DTSTART") {
+    return when + " " + verb + " because it is before the series starts.";
+  }
+  if (reason === "BYHOUR" || reason === "BYMINUTE" ||
+      reason === "BYSECOND") {
+    return when + " at " + pad(parts.hour, 2) + ":" +
+      pad(parts.minute, 2) + ":" + pad(parts.second, 2) + " " + verb +
+      " because " + detail + ".";
+  }
+  if (kept) {
+    return when + " " + verb +
+      " because it matches every part of the rule.";
+  }
+  return when + " " + verb + " because " + detail + ".";
+}
+
 function expandSchedule(schedule, options) {
   const opts = options || {};
   const limit = opts.limit || 60;
@@ -550,7 +872,9 @@ function expandSchedule(schedule, options) {
     if (traceLimit === 0) return;
     if (result.trace.length < traceLimit) {
       result.trace.push({ candidate: formatWall(candidate), status,
-        reason, detail });
+        reason, detail,
+        explanation: humanExplanation(schedule, candidate, status,
+          reason, detail) });
     } else {
       result.traceTruncated = true;
     }
@@ -582,7 +906,7 @@ function expandSchedule(schedule, options) {
     if (rule.count !== null && result.generated >= rule.count) {
       return [true, "count"];
     }
-    if (generated.length >= limit) {
+    if (generated.length >= limit + schedule.exdates.length) {
       result.truncated = true;
       return [true, "limit"];
     }
@@ -623,8 +947,8 @@ function expandSchedule(schedule, options) {
   let endReason = "";
   if (rule.count === 0) {
     endReason = "count";
-  } else if (rule.freq === "HOURLY") {
-    endReason = expandHourly(schedule, accept, trace, traceOpen,
+  } else if (SUBDAILY_FREQS.includes(rule.freq)) {
+    endReason = expandSubdaily(schedule, accept, trace, traceOpen,
       traceLimit, result, until);
   } else {
     endReason = expandDates(schedule, accept, trace, traceOpen,
@@ -639,7 +963,50 @@ function expandSchedule(schedule, options) {
   const startLocal = localize(schedule.tzid, startWall);
   const startComparable = startLocal.offset === null
     ? startWall : startWall - startLocal.offset;
-  if (after === null && !generatedKeys.has(startComparable)) {
+  function resolveMoment(item) {
+    if (item.comparable !== null) return item;
+    const local = localize(schedule.tzid, item.wall);
+    return { comparable: local.offset === null
+        ? item.wall : item.wall - local.offset,
+      wall: item.wall, offset: local.offset, tzid: schedule.tzid };
+  }
+  const excluded = new Set(
+    schedule.exdates.map((item) => resolveMoment(item).comparable));
+  if (excluded.size) {
+    for (let i = generated.length - 1; i >= 0; i -= 1) {
+      if (excluded.has(generated[i].comparable)) {
+        trace(parseDateTimeValue(generated[i].start, "candidate").wall,
+          "rejected", "EXDATE", "removed by EXDATE, exclusions win");
+        generated.splice(i, 1);
+      }
+    }
+  }
+  const existing = new Set(generated.map((item) => item.comparable));
+  for (const rawItem of schedule.rdates) {
+    const item = resolveMoment(rawItem);
+    if (excluded.has(item.comparable)) {
+      trace(item.wall, "rejected", "EXDATE",
+        "RDATE removed by EXDATE, exclusions win");
+      continue;
+    }
+    if (existing.has(item.comparable)) {
+      trace(item.wall, "rejected", "DUPLICATE",
+        "RDATE duplicates an existing occurrence, kept once");
+      continue;
+    }
+    existing.add(item.comparable);
+    if (after === null || item.comparable > after) {
+      generated.push({
+        start: formatWall(item.wall) +
+          (item.offset === null || item.offset === undefined
+            ? "" : formatOffset(item.offset)),
+        source: "RDATE", notes: [], comparable: item.comparable,
+      });
+    }
+    trace(item.wall, "accepted", "RDATE", "added by RDATE");
+  }
+  if (after === null && !generatedKeys.has(startComparable) &&
+      !existing.has(startComparable)) {
     trace(startWall, "rejected", "DTSTART_NOT_MATCHING",
       "DTSTART does not match the rule pattern, so the set starts " +
       "at the first matching date, as in the RFC 5545 examples");
@@ -671,7 +1038,7 @@ function expandDates(schedule, accept, trace, traceOpen, traceLimit,
   let previousPeriodStart = null;
   let endReason = "";
 
-  for (const periodDays of datePeriods(schedule)) {
+  for (const [periodYear, periodDays] of datePeriods(schedule)) {
     periods += 1;
     if (periods > MAX_PERIODS) {
       result.truncated = true;
@@ -691,7 +1058,7 @@ function expandDates(schedule, accept, trace, traceOpen, traceLimit,
     const beforePeriod = result.generated;
     const surviving = [];
     for (const day of periodDays) {
-      const rejection = dateRejection(schedule, day);
+      const rejection = dateRejection(schedule, day, periodYear);
       if (rejection) {
         if (traceOpen()) {
           for (const time of times) {
@@ -770,13 +1137,13 @@ function* datePeriods(schedule) {
   if (rule.freq === "DAILY") {
     let day = start.days;
     while (civilFromDays(day).year <= 9999) {
-      yield [day];
+      yield [null, [day]];
       day += rule.interval;
     }
   } else if (rule.freq === "WEEKLY") {
     let weekStart = start.days - ((start.weekday - rule.wkst + 7) % 7);
     while (civilFromDays(weekStart).year <= 9999) {
-      yield Array.from({ length: 7 }, (_, i) => weekStart + i);
+      yield [null, Array.from({ length: 7 }, (_, i) => weekStart + i)];
       weekStart += 7 * rule.interval;
     }
   } else if (rule.freq === "MONTHLY") {
@@ -784,25 +1151,16 @@ function* datePeriods(schedule) {
     let month = start.month;
     while (year <= 9999) {
       const first = daysFromCivil(year, month, 1);
-      yield Array.from({ length: daysInMonth(year, month) },
-        (_, i) => first + i);
+      yield [null, Array.from({ length: daysInMonth(year, month) },
+        (_, i) => first + i)];
       month += rule.interval;
       year += Math.floor((month - 1) / 12);
       month = ((month - 1) % 12) + 1;
     }
   } else {
-    let year = start.year;
+    let year = attributionYear(schedule, start.days);
     while (year <= 9999) {
-      const months = rule.bymonth.length
-        ? rule.bymonth : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-      const days = [];
-      for (const month of months) {
-        const first = daysFromCivil(year, month, 1);
-        for (let i = 0; i < daysInMonth(year, month); i += 1) {
-          days.push(first + i);
-        }
-      }
-      yield days;
+      yield [year, yearPeriodDays(schedule, year)];
       year += rule.interval;
     }
   }
@@ -839,17 +1197,54 @@ function skippedPeriodStarts(rule, previousStart, thisStart) {
   return skipped;
 }
 
-function expandHourly(schedule, accept, trace, traceOpen, traceLimit,
-                      result, until) {
+function subdailyOffsets(schedule) {
+  const rule = schedule.rule;
+  const start = splitWall(schedule.startWall);
+  if (rule.freq === "HOURLY") {
+    const minutes = rule.byminute.length ? rule.byminute : [start.minute];
+    const seconds = rule.bysecond.length ? rule.bysecond : [start.second];
+    const offsets = [];
+    for (const m of minutes) {
+      for (const sec of seconds) offsets.push(m * 60 + sec);
+    }
+    return offsets;
+  }
+  if (rule.freq === "MINUTELY") {
+    const seconds = rule.bysecond.length ? rule.bysecond : [start.second];
+    return seconds.slice();
+  }
+  return [0];
+}
+function timeLimitRejection(schedule, period) {
+  const rule = schedule.rule;
+  const parts = splitWall(period);
+  if (rule.byhour.length && !rule.byhour.includes(parts.hour)) {
+    return ["BYHOUR", "hour " + parts.hour + " is not in BYHOUR=" +
+      rule.byhour.join(",")];
+  }
+  if (rule.freq !== "HOURLY" && rule.byminute.length &&
+      !rule.byminute.includes(parts.minute)) {
+    return ["BYMINUTE", "minute " + parts.minute +
+      " is not in BYMINUTE=" + rule.byminute.join(",")];
+  }
+  if (rule.freq === "SECONDLY" && rule.bysecond.length &&
+      !rule.bysecond.includes(parts.second)) {
+    return ["BYSECOND", "second " + parts.second +
+      " is not in BYSECOND=" + rule.bysecond.join(",")];
+  }
+  return null;
+}
+function expandSubdaily(schedule, accept, trace, traceOpen, traceLimit,
+                        result, until) {
   const rule = schedule.rule;
   const startWall = schedule.startWall;
   const start = splitWall(startWall);
-  const anchor = startWall - start.minute * 60 - start.second;
-  const step = rule.interval * 3600;
-  const minutes = rule.byminute.length ? rule.byminute : [start.minute];
-  const seconds = rule.bysecond.length ? rule.bysecond : [start.second];
-  const offsets = [];
-  for (const m of minutes) for (const s of seconds) offsets.push(m * 60 + s);
+  const unit = { HOURLY: 3600, MINUTELY: 60, SECONDLY: 1 }[rule.freq];
+  const step = rule.interval * unit;
+  const anchor = rule.freq === "HOURLY"
+    ? startWall - start.minute * 60 - start.second
+    : rule.freq === "MINUTELY" ? startWall - start.second : startWall;
+  const offsets = subdailyOffsets(schedule);
   const total = offsets.length;
   const selected = bysetposIndexes(total, rule.bysetpos);
   if (selected !== null && selected.size === 0) {
@@ -859,22 +1254,32 @@ function expandHourly(schedule, accept, trace, traceOpen, traceLimit,
     result.truncated = true;
     return "no_occurrence";
   }
-  if (rule.byhour.length) {
-    const cycle = 24 / gcd(rule.interval, 24);
-    let reachable = false;
-    for (let k = 0; k < cycle; k += 1) {
-      if (rule.byhour.includes((start.hour + k * rule.interval) % 24)) {
-        reachable = true;
-        break;
-      }
-    }
-    if (!reachable) {
-      trace(startWall, "rejected", "BYHOUR",
-        "no period on the INTERVAL grid can satisfy the BYHOUR " +
-        "limit");
-      result.truncated = true;
-      return "no_occurrence";
-    }
+  // Time limits that can never meet on the INTERVAL grid.
+  const unitsPerDay = 86400 / unit;
+  const cycle = unitsPerDay / gcd(rule.interval, unitsPerDay);
+  let reachable = false;
+  for (let k = 0; k < cycle && !reachable; k += 1) {
+    const tod = ((anchor % 86400) + 86400 + k * step) % 86400;
+    const probe = splitWall(tod);
+    if (rule.byhour.length && !rule.byhour.includes(probe.hour)) continue;
+    if (rule.freq !== "HOURLY" && rule.byminute.length &&
+        !rule.byminute.includes(probe.minute)) continue;
+    if (rule.freq === "SECONDLY" && rule.bysecond.length &&
+        !rule.bysecond.includes(probe.second)) continue;
+    reachable = true;
+  }
+  if (!reachable) {
+    const code = rule.byhour.length ? "BYHOUR"
+      : rule.byminute.length ? "BYMINUTE" : "BYSECOND";
+    trace(startWall, "rejected", code,
+      "no period on the INTERVAL grid can satisfy the BYHOUR, " +
+      "BYMINUTE, and BYSECOND limits together");
+    result.truncated = true;
+    return "no_occurrence";
+  }
+  function nextGrid(target) {
+    if (target <= anchor) return anchor;
+    return anchor + Math.ceil((target - anchor) / step) * step;
   }
   const horizon = 36525 * 86400;
   let period = anchor;
@@ -894,18 +1299,27 @@ function expandHourly(schedule, accept, trace, traceOpen, traceLimit,
       const local = localize(schedule.tzid, period);
       const comparable = local.offset === null
         ? period : period - local.offset;
-      if (!local.gap && comparable > until &&
-          period - 86400 > until) {
+      if (!local.gap && comparable > until && period - 86400 > until) {
         return "until";
       }
     }
     const beforePeriod = result.generated;
     const parts = splitWall(period);
-    let rejection = dateRejection(schedule, parts.days);
-    if (!rejection && rule.byhour.length &&
-        !rule.byhour.includes(parts.hour)) {
-      rejection = ["BYHOUR", "hour " + parts.hour + " is not in BYHOUR=" +
-        rule.byhour.join(",")];
+    let rejection = dateRejection(schedule, parts.days, null);
+    let jumpTarget = null;
+    if (rejection) {
+      jumpTarget = (parts.days + 1) * 86400;
+    } else {
+      rejection = timeLimitRejection(schedule, period);
+      if (rejection) {
+        if (rejection[0] === "BYHOUR") {
+          jumpTarget = period - parts.minute * 60 - parts.second + 3600;
+        } else if (rejection[0] === "BYMINUTE") {
+          jumpTarget = period - parts.second + 60;
+        } else {
+          jumpTarget = period + 1;
+        }
+      }
     }
     if (rejection) {
       if (traceLimit) {
@@ -923,7 +1337,8 @@ function expandHourly(schedule, accept, trace, traceOpen, traceLimit,
           }
         }
       }
-      period += step;
+      const following = nextGrid(jumpTarget);
+      period = following > period ? following : period + step;
       continue;
     }
     if (selected !== null && traceOpen()) {
@@ -961,11 +1376,14 @@ function onIntervalGrid(schedule, wall) {
   if (rule.interval === 1) return true;
   const start = splitWall(schedule.startWall);
   const parts = splitWall(wall);
-  if (rule.freq === "HOURLY") {
-    const deltaHours = Math.floor(
-      (wall - parts.minute * 60 - parts.second -
-        (schedule.startWall - start.minute * 60 - start.second)) / 3600);
-    return deltaHours % rule.interval === 0;
+  if (SUBDAILY_FREQS.includes(rule.freq)) {
+    const unit = { HOURLY: 3600, MINUTELY: 60, SECONDLY: 1 }[rule.freq];
+    const anchorOf = (value, valueParts) => rule.freq === "HOURLY"
+      ? value - valueParts.minute * 60 - valueParts.second
+      : rule.freq === "MINUTELY" ? value - valueParts.second : value;
+    const delta = Math.floor(
+      (anchorOf(wall, parts) - anchorOf(schedule.startWall, start)) / unit);
+    return delta % rule.interval === 0;
   }
   if (rule.freq === "DAILY") {
     return (parts.days - start.days) % rule.interval === 0;
@@ -979,30 +1397,33 @@ function onIntervalGrid(schedule, wall) {
     const months = (parts.year - start.year) * 12 + parts.month - start.month;
     return months % rule.interval === 0;
   }
-  return (parts.year - start.year) % rule.interval === 0;
+  return (attributionYear(schedule, parts.days) -
+    attributionYear(schedule, start.days)) % rule.interval === 0;
 }
 function candidateTimeRejection(schedule, wall) {
   const rule = schedule.rule;
   const start = splitWall(schedule.startWall);
   const parts = splitWall(wall);
-  if (rule.freq === "HOURLY") {
-    if (rule.byhour.length && !rule.byhour.includes(parts.hour)) {
-      return ["BYHOUR", "hour " + parts.hour + " is not in BYHOUR=" +
-        rule.byhour.join(",")];
-    }
-    if (rule.byminute.length && !rule.byminute.includes(parts.minute)) {
+  if (SUBDAILY_FREQS.includes(rule.freq)) {
+    const limitRejection = timeLimitRejection(schedule, wall);
+    if (limitRejection) return limitRejection;
+    if (rule.freq === "HOURLY" &&
+        rule.byminute.length && !rule.byminute.includes(parts.minute)) {
       return ["BYMINUTE", "minute " + parts.minute +
         " is not in BYMINUTE=" + rule.byminute.join(",")];
     }
-    if (!rule.byminute.length && parts.minute !== start.minute) {
+    if (rule.freq === "HOURLY" && !rule.byminute.length &&
+        parts.minute !== start.minute) {
       return ["DTSTART_DEFAULT", "no BYMINUTE given, so the DTSTART " +
         "minute " + start.minute + " is used"];
     }
-    if (rule.bysecond.length && !rule.bysecond.includes(parts.second)) {
+    if (rule.freq !== "SECONDLY" &&
+        rule.bysecond.length && !rule.bysecond.includes(parts.second)) {
       return ["BYSECOND", "second " + parts.second +
         " is not in BYSECOND=" + rule.bysecond.join(",")];
     }
-    if (!rule.bysecond.length && parts.second !== start.second) {
+    if (rule.freq !== "SECONDLY" && !rule.bysecond.length &&
+        parts.second !== start.second) {
       return ["DTSTART_DEFAULT", "no BYSECOND given, so the DTSTART " +
         "second " + start.second + " is used"];
     }
@@ -1030,16 +1451,12 @@ function candidateTimeRejection(schedule, wall) {
 function candidatePosition(schedule, wall) {
   const rule = schedule.rule;
   const parts = splitWall(wall);
-  if (rule.freq === "HOURLY") {
-    const start = splitWall(schedule.startWall);
-    const minutes = rule.byminute.length ? rule.byminute : [start.minute];
-    const seconds = rule.bysecond.length ? rule.bysecond : [start.second];
-    const offsets = [];
-    for (const m of minutes) for (const s of seconds) {
-      offsets.push(m * 60 + s);
-    }
-    const tod = parts.minute * 60 + parts.second;
-    return [offsets.indexOf(tod) + 1, offsets.length];
+  if (SUBDAILY_FREQS.includes(rule.freq)) {
+    const offsets = subdailyOffsets(schedule);
+    const periodStart = rule.freq === "HOURLY"
+      ? wall - parts.minute * 60 - parts.second
+      : rule.freq === "MINUTELY" ? wall - parts.second : wall;
+    return [offsets.indexOf(wall - periodStart) + 1, offsets.length];
   }
   let period;
   if (rule.freq === "DAILY") {
@@ -1052,18 +1469,12 @@ function candidatePosition(schedule, wall) {
     period = Array.from({ length: daysInMonth(parts.year, parts.month) },
       (_, i) => first + i);
   } else {
-    period = [];
-    const months = rule.bymonth.length
-      ? rule.bymonth : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-    for (const month of months) {
-      const first = daysFromCivil(parts.year, month, 1);
-      for (let i = 0; i < daysInMonth(parts.year, month); i += 1) {
-        period.push(first + i);
-      }
-    }
+    period = yearPeriodDays(schedule, attributionYear(schedule, parts.days));
   }
-  const surviving = period.filter(
-    (day) => dateRejection(schedule, day) === null);
+  const surviving = period.filter((day) => dateRejection(
+    schedule, day,
+    rule.freq === "YEARLY" ? attributionYear(schedule, parts.days)
+      : null) === null);
   const times = timesOfDay(schedule);
   const tod = parts.hour * 3600 + parts.minute * 60 + parts.second;
   const total = surviving.length * times.length;
@@ -1088,7 +1499,29 @@ function explainCandidate(schedule, candidateText) {
   }
   function verdict(status, reason, detail, extra) {
     return Object.assign({ candidate: formatWall(wall), status, reason,
-      detail, instance: null }, extra || {});
+      detail, explanation: humanExplanation(schedule, wall, status,
+        reason, detail), instance: null }, extra || {});
+  }
+  const local0 = localize(schedule.tzid, wall);
+  const candidateComparable = candidate.offset !== null
+    ? candidate.wall - candidate.offset
+    : local0.offset === null ? wall : wall - local0.offset;
+  function resolveMoment(item) {
+    if (item.comparable !== null) return item.comparable;
+    const local = localize(schedule.tzid, item.wall);
+    return local.offset === null ? item.wall : item.wall - local.offset;
+  }
+  for (const item of schedule.exdates) {
+    if (resolveMoment(item) === candidateComparable) {
+      return verdict("rejected", "EXDATE",
+        "removed by EXDATE, exclusions win over the rule and over RDATE");
+    }
+  }
+  for (const item of schedule.rdates) {
+    if (resolveMoment(item) === candidateComparable) {
+      return verdict("accepted", "RDATE",
+        "added by RDATE, outside the rule pattern");
+    }
   }
   if (wall < schedule.startWall) {
     return verdict("rejected", "BEFORE_DTSTART",
@@ -1115,7 +1548,8 @@ function explainCandidate(schedule, candidateText) {
       "in every " + rule.interval);
   }
   const parts = splitWall(wall);
-  const rejection = dateRejection(schedule, parts.days);
+  const rejection = dateRejection(schedule, parts.days,
+    attributionYear(schedule, parts.days));
   if (rejection) return verdict("rejected", rejection[0], rejection[1]);
   const timeRejection = candidateTimeRejection(schedule, wall);
   if (timeRejection) {
@@ -1177,21 +1611,200 @@ function explainCandidate(schedule, candidateText) {
     "check the trace for the deciding part");
 }
 
+
+/* One-VEVENT .ics input, mirroring parser.parse_ics: descriptive
+ * properties are ignored, anything that would change the set but
+ * is outside the subset is rejected by name. */
+function parseIcs(text) {
+  if (typeof text !== "string" || !text.trim()) {
+    fail("ICS", "iCalendar input is empty");
+  }
+  if (text.length > 200000) {
+    fail("ICS", "iCalendar input is " + text.length +
+      " characters, limit is 200000");
+  }
+  const lines = [];
+  for (const rawLine of text.replace(/^\uFEFF/, "")
+      .replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n")) {
+    if ((rawLine.startsWith(" ") || rawLine.startsWith("\t")) &&
+        lines.length) {
+      lines[lines.length - 1] += rawLine.slice(1);
+    } else if (rawLine.trim()) {
+      lines.push(rawLine.trim());
+    }
+  }
+  const events = [];
+  let current = null;
+  let nested = 0;
+  const calendarProps = new Set(["VERSION", "PRODID", "CALSCALE",
+    "METHOD", "X-WR-CALNAME", "X-WR-TIMEZONE"]);
+  for (const line of lines) {
+    const upper = line.toUpperCase();
+    if (upper === "BEGIN:VEVENT") {
+      if (current !== null) fail("ICS", "nested VEVENT is not valid");
+      current = [];
+    } else if (upper === "END:VEVENT") {
+      if (current === null || nested) {
+        fail("ICS", "END:VEVENT without BEGIN:VEVENT");
+      }
+      events.push(current);
+      current = null;
+    } else if (current !== null && upper.startsWith("BEGIN:")) {
+      nested += 1;
+    } else if (current !== null && upper.startsWith("END:")) {
+      if (!nested) fail("ICS", upper + " closes nothing inside the VEVENT");
+      nested -= 1;
+    } else if (current !== null) {
+      if (!nested) current.push(line);
+    } else if (upper === "BEGIN:VCALENDAR" || upper === "END:VCALENDAR" ||
+        upper.startsWith("BEGIN:") || upper.startsWith("END:")) {
+      continue;
+    } else {
+      const name = line.split(":")[0].split(";")[0].trim().toUpperCase();
+      if (!(line.includes(":") &&
+          (calendarProps.has(name) || name.startsWith("X-")))) {
+        fail("ICS", "line outside the VEVENT is not calendar " +
+          "structure: '" + line + "'");
+      }
+    }
+  }
+  if (current !== null) fail("ICS", "VEVENT is not closed with END:VEVENT");
+  if (!events.length) fail("ICS", "no VEVENT found");
+  if (events.length > 1) {
+    fail("ICS", "found " + events.length +
+      " VEVENTs, Reprise expands one event at a time");
+  }
+  let dtstart = null;
+  let tzid = null;
+  let rrule = null;
+  const exdates = [];
+  const rdates = [];
+  function splitProperty(line) {
+    const colon = line.indexOf(":");
+    if (colon < 0) fail("ICS", "property line '" + line + "' has no ':'");
+    const pieces = line.slice(0, colon).split(";");
+    const name = pieces[0].trim().toUpperCase();
+    const params = {};
+    for (const piece of pieces.slice(1)) {
+      const eq = piece.indexOf("=");
+      if (eq < 0) fail(name, "parameter '" + piece + "' has no '='");
+      const key = piece.slice(0, eq).trim().toUpperCase();
+      if (key in params) fail(name, "duplicate parameter " + key);
+      params[key] = piece.slice(eq + 1).trim().replace(/^"|"$/g, "");
+    }
+    return [name, params, line.slice(colon + 1).trim()];
+  }
+  function checkParams(params, allowed, part) {
+    for (const key of Object.keys(params)) {
+      if (!allowed.includes(key)) {
+        fail(part, "parameter " + key + " on " + part +
+          " is outside the declared subset");
+      }
+    }
+  }
+  function checkValueParam(params, value, part) {
+    const declared = (params.VALUE || "").toUpperCase();
+    if (declared && declared !== "DATE" && declared !== "DATE-TIME") {
+      fail(part, "VALUE=" + declared + " is outside the declared subset");
+    }
+    if (declared === "DATE" && value.includes("T")) {
+      fail(part, part + " declares VALUE=DATE but carries a time");
+    }
+    if (declared === "DATE-TIME" && !value.includes("T")) {
+      fail(part, part + " declares VALUE=DATE-TIME but carries " +
+        "only a date");
+    }
+  }
+  for (const line of events[0]) {
+    const [name, params, value] = splitProperty(line);
+    if (name === "DTSTART") {
+      if (dtstart !== null) fail("DTSTART", "duplicate DTSTART");
+      checkParams(params, ["TZID", "VALUE"], "DTSTART");
+      dtstart = value;
+      tzid = params.TZID || null;
+      checkValueParam(params, value, "DTSTART");
+    } else if (name === "RRULE") {
+      if (rrule !== null) {
+        fail("RRULE", "multiple RRULE lines are outside the " +
+          "declared subset");
+      }
+      checkParams(params, [], "RRULE");
+      rrule = value;
+    } else if (name === "EXDATE" || name === "RDATE") {
+      checkParams(params, ["TZID", "VALUE"], name);
+      checkValueParam(params, value, name);
+      const items = value.split(",").map((item) => item.trim());
+      if (!value || items.some((item) => !item)) {
+        fail(name, name + " has an empty value in its list");
+      }
+      const target = name === "EXDATE" ? exdates : rdates;
+      for (const item of items) {
+        target.push({ text: item, tzid: params.TZID || null });
+      }
+    } else if (name === "STATUS" && value.toUpperCase() === "CANCELLED") {
+      fail("STATUS", "this VEVENT is STATUS:CANCELLED, a cancelled " +
+        "event has no occurrences to expand");
+    } else if (name === "EXRULE") {
+      fail("EXRULE", "EXRULE is outside the declared subset");
+    } else if (name === "RECURRENCE-ID") {
+      fail("RECURRENCE-ID",
+        "RECURRENCE-ID overrides are outside the declared subset");
+    }
+  }
+  if (dtstart === null) fail("DTSTART", "VEVENT has no DTSTART");
+  if (rrule === null) fail("RRULE", "VEVENT has no RRULE");
+  return buildSchedule(dtstart, rrule, tzid, { exdates, rdates });
+}
+
 /* Public entry points used by the page and the differential test. */
 
+function scheduleFromInput(input) {
+  if (input.ics) return parseIcs(input.ics);
+  return buildSchedule(input.dtstart, input.rrule, input.tzid || null,
+    { exdates: input.exdates || [], rdates: input.rdates || [] });
+}
 function expandPlayground(input) {
-  const schedule = buildSchedule(input.dtstart, input.rrule,
-    input.tzid || null);
-  return expandSchedule(schedule, { limit: input.limit || 60 });
+  return expandSchedule(scheduleFromInput(input),
+    { limit: input.limit || 60 });
 }
 function whyPlayground(input) {
-  const schedule = buildSchedule(input.dtstart, input.rrule,
-    input.tzid || null);
-  return explainCandidate(schedule, input.candidate);
+  return explainCandidate(scheduleFromInput(input), input.candidate);
+}
+function comparePlayground(inputA, inputB) {
+  const a = expandPlayground(inputA).occurrences;
+  const b = expandPlayground(inputB).occurrences;
+  const keyOf = (item) => {
+    const parsed = parseDateTimeValue(item.start, "candidate");
+    return parsed.offset !== null
+      ? parsed.wall - parsed.offset : parsed.wall;
+  };
+  const rows = [];
+  const bByKey = new Map(b.map((item) => [keyOf(item), item]));
+  const aKeys = new Set();
+  for (const item of a) {
+    const key = keyOf(item);
+    aKeys.add(key);
+    rows.push({ key, a: item.start,
+      b: bByKey.has(key) ? bByKey.get(key).start : null,
+      status: bByKey.has(key) ? "both" : "only-a" });
+  }
+  for (const item of b) {
+    const key = keyOf(item);
+    if (!aKeys.has(key)) {
+      rows.push({ key, a: null, b: item.start, status: "only-b" });
+    }
+  }
+  rows.sort((x, y) => x.key - y.key);
+  return { rows: rows.map(({ a: left, b: right, status }) =>
+    ({ a: left, b: right, status })),
+    onlyA: rows.filter((row) => row.status === "only-a").length,
+    onlyB: rows.filter((row) => row.status === "only-b").length,
+    both: rows.filter((row) => row.status === "both").length };
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { expandPlayground, whyPlayground, PlaygroundError };
+  module.exports = { expandPlayground, whyPlayground,
+    comparePlayground, PlaygroundError };
 }
 
 /* Page wiring. Everything below runs only in a browser. */
@@ -1220,6 +1833,13 @@ if (typeof document !== "undefined") {
     { name: "Hourly across fall back", dtstart: "2026-11-01T00:00",
       tzid: "America/New_York", rrule: "FREQ=HOURLY;COUNT=5",
       candidate: "2026-11-01T01:00" },
+    { name: "Easter break, Good Friday to Easter Monday",
+      dtstart: "2026-01-01T09:00", tzid: "Asia/Jakarta",
+      rrule: "FREQ=YEARLY;BYEASTER=-2,0,1;COUNT=6",
+      candidate: "2026-04-04T09:00" },
+    { name: "Monday of ISO week 20", dtstart: "1997-05-12T09:00",
+      tzid: "", rrule: "FREQ=YEARLY;BYWEEKNO=20;BYDAY=MO;COUNT=3",
+      candidate: "1998-05-18T09:00" },
   ];
   const TRACE_PAGE = 80;
   let lastTrace = [];
@@ -1229,9 +1849,17 @@ if (typeof document !== "undefined") {
   function field(id) {
     return document.getElementById(id).value.trim();
   }
+  function splitList(id) {
+    const value = field(id);
+    return value ? value.split(",").map((item) => item.trim())
+      .filter(Boolean) : [];
+  }
   function currentInput() {
+    const ics = field("ics");
+    if (ics) return { ics, limit: 60 };
     return { dtstart: field("dtstart"), tzid: field("tzid") || null,
-      rrule: field("rrule"), limit: 60 };
+      rrule: field("rrule"), exdates: splitList("exdate"),
+      rdates: splitList("rdate"), limit: 60 };
   }
   function showError(box, err) {
     box.textContent = "Rejected: " + err.message;
@@ -1274,7 +1902,9 @@ if (typeof document !== "undefined") {
     document.getElementById("summary").textContent =
       data.occurrences.length + " occurrence" +
       (data.occurrences.length === 1 ? "" : "s") +
-      (input.tzid ? " in " + input.tzid : " floating local time") +
+      (input.ics ? " from the .ics event"
+        : input.tzid ? " in " + input.tzid
+        : " floating local time") +
       ". End: " + endText + "." +
       (data.traceTruncated ? " Trace is capped at 500 candidates." : "");
     document.getElementById("occ-empty").hidden =
@@ -1371,7 +2001,7 @@ if (typeof document !== "undefined") {
       reason.textContent = entry.reason;
       const why = document.createElement("td");
       why.className = "why";
-      why.textContent = entry.detail;
+      why.textContent = entry.explanation || entry.detail;
       row.append(candidate, verdict, reason, why);
       body.appendChild(row);
     }
@@ -1383,9 +2013,8 @@ if (typeof document !== "undefined") {
       input.candidate = field("candidate");
       const data = whyPlayground(input);
       const mark = data.status === "accepted" ? "Kept" : "Dropped";
-      answer.textContent = mark + ": " +
-        data.candidate.replace("T", " ") + " [" + data.reason + "] " +
-        data.detail;
+      answer.textContent = mark + ". " + data.explanation +
+        " [" + data.reason + "]";
       answer.className = "why-answer " + data.status;
     } catch (err) {
       answer.textContent = "Rejected: " + err.message;
@@ -1404,6 +2033,9 @@ if (typeof document !== "undefined") {
       document.getElementById("tzid").value = preset.tzid;
       document.getElementById("rrule").value = preset.rrule;
       document.getElementById("candidate").value = preset.candidate;
+      document.getElementById("ics").value = "";
+      document.getElementById("exdate").value = "";
+      document.getElementById("rdate").value = "";
       run();
       askWhy();
     });
@@ -1435,6 +2067,52 @@ if (typeof document !== "undefined") {
       event.preventDefault();
       askWhy();
     });
+  function runCompare() {
+    const errorBox = document.getElementById("compare-error");
+    errorBox.hidden = true;
+    const body = document.getElementById("compare-rows");
+    body.textContent = "";
+    let data;
+    try {
+      const inputA = currentInput();
+      const inputB = { dtstart: field("dtstart-b"),
+        tzid: field("tzid") || null, rrule: field("rrule-b"),
+        limit: 60 };
+      data = comparePlayground(inputA, inputB);
+    } catch (err) {
+      showError(errorBox, err);
+      document.getElementById("compare-summary").textContent =
+        "No comparison. Fix the named part and compare again.";
+      return;
+    }
+    document.getElementById("compare-summary").textContent =
+      data.both + " date" + (data.both === 1 ? "" : "s") +
+      " in both rules, " + data.onlyA + " only in rule A, " +
+      data.onlyB + " only in rule B.";
+    for (const row of data.rows) {
+      const tr = document.createElement("tr");
+      tr.className = "compare-" + row.status;
+      const cellA = document.createElement("td");
+      cellA.className = "candidate";
+      cellA.textContent = row.a ? row.a.replace("T", " ") : "not in A";
+      const cellB = document.createElement("td");
+      cellB.className = "candidate";
+      cellB.textContent = row.b ? row.b.replace("T", " ") : "not in B";
+      const verdict = document.createElement("td");
+      verdict.className = "verdict " +
+        (row.status === "both" ? "accepted" : "rejected");
+      verdict.textContent = row.status === "both" ? "Both"
+        : row.status === "only-a" ? "Only A" : "Only B";
+      tr.append(cellA, cellB, verdict);
+      body.appendChild(tr);
+    }
+  }
+  document.getElementById("compare-form").addEventListener("submit",
+    (event) => {
+      event.preventDefault();
+      runCompare();
+    });
   run();
   askWhy();
+  runCompare();
 }

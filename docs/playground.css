@@ -134,7 +134,7 @@ h2 {
   text-transform: uppercase;
   margin-bottom: 0.3rem;
 }
-.field input, .field select {
+.field input, .field select, .field textarea {
   width: 100%;
   font-family: var(--mono);
   font-size: 1rem;
@@ -330,3 +330,10 @@ h2 {
   }
   .trace-table .why { min-width: 10rem; }
 }
+
+.compare-table .compare-only-a td:first-child,
+.compare-table .compare-only-b td:nth-child(2) {
+  background: var(--dropped-bg);
+  font-weight: 600;
+}
+.compare-table .compare-both td { background: var(--kept-bg); }

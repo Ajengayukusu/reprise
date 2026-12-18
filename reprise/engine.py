@@ -75,7 +75,9 @@ def expand(
             return
         if len(result.trace) < trace_limit:
             result.trace.append(
-                TraceEntry(candidate.isoformat(), status, reason, detail)
+                TraceEntry(candidate.isoformat(), status, reason, detail,
+                           human_explanation(schedule, candidate, status,
+                                             reason, detail))
             )
         else:
             result.trace_truncated = True
@@ -168,7 +170,7 @@ def expand(
 
     date_periods = _periods(schedule) \
         if rule.freq not in SUBDAILY_FREQS and not end_reason else ()
-    for period_dates in date_periods:
+    for period_year, period_dates in date_periods:
         if stop:
             break
         periods += 1
@@ -195,7 +197,7 @@ def expand(
         # known without building every candidate datetime.
         surviving_days = []
         for day in period_dates:
-            reason = _date_rejection(schedule, day)
+            reason = _date_rejection(schedule, day, period_year)
             if reason is not None:
                 if trace_open():
                     code, detail = reason
@@ -694,6 +696,104 @@ def conflicts(
     return found
 
 
+
+# Week numbers and Easter ---------------------------------------------------
+#
+# BYWEEKNO follows RFC 5545 section 3.3.10: week 1 is the first week,
+# starting on WKST, that contains at least four days of the year (the
+# ISO 8601 rule when WKST is Monday). BYEASTER is not in RFC 5545; it
+# is the widely implemented extension (python-dateutil) naming a day
+# by its offset from Western Easter Sunday, declared as an extension
+# in the README. Both are YEARLY only, enforced by the parser.
+
+def easter_sunday(year: int) -> date:
+    """Western Easter Sunday by the Gregorian computus."""
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    day = (h + l - 7 * m + 114) % 31 + 1
+    return date(year, month, day)
+
+
+def _week1_start(year: int, wkst: int) -> date:
+    """First day of week 1 of the given week-numbering year."""
+    jan1 = date(year, 1, 1)
+    try:
+        start = jan1 - timedelta(days=(jan1.weekday() - wkst) % 7)
+    except OverflowError:
+        start = date.min
+    if (jan1 - start).days > 3:
+        # Fewer than four days of this week fall inside the year.
+        start += timedelta(days=7)
+    return start
+
+
+def _weeks_in_year(year: int, wkst: int) -> int:
+    if year >= 9999:
+        return 52
+    return (_week1_start(year + 1, wkst) - _week1_start(year, wkst)).days // 7
+
+
+def _week_year_of(day: date, wkst: int) -> int:
+    for year in (day.year + 1, day.year, day.year - 1):
+        if 1 <= year <= 9999 and _week1_start(year, wkst) <= day:
+            return year
+    return day.year
+
+
+def _week_number(day: date, year: int, wkst: int) -> int:
+    return (day - _week1_start(year, wkst)).days // 7 + 1
+
+
+def _attribution_year(schedule: Schedule, day: date) -> int:
+    """The YEARLY period a day belongs to, for INTERVAL and filters."""
+    rule = schedule.rule
+    if rule.byweekno:
+        return _week_year_of(day, rule.wkst)
+    if rule.byeaster:
+        for year in (day.year - 1, day.year, day.year + 1):
+            if 1 <= year <= 9999 and \
+                    (day - easter_sunday(year)).days in rule.byeaster:
+                return year
+    return day.year
+
+
+def _year_period_days(schedule: Schedule, year: int) -> list:
+    rule = schedule.rule
+    if rule.byweekno:
+        first = _week1_start(year, rule.wkst)
+        if year >= 9999:
+            last = date.max
+        else:
+            last = _week1_start(year + 1, rule.wkst) - timedelta(days=1)
+        count = (last - first).days + 1
+        return [first + timedelta(days=i) for i in range(count)]
+    if rule.byeaster:
+        easter = easter_sunday(year)
+        try:
+            first = easter + timedelta(days=min(rule.byeaster))
+        except OverflowError:
+            first = date.max if min(rule.byeaster) > 0 else date.min
+        try:
+            last = easter + timedelta(days=max(rule.byeaster))
+        except OverflowError:
+            last = date.max if max(rule.byeaster) > 0 else date.min
+        count = (last - first).days + 1
+        return [first + timedelta(days=i) for i in range(count)]
+    months = rule.bymonth or range(1, 13)
+    days = []
+    for month in months:
+        count = calendar.monthrange(year, month)[1]
+        days.extend(date(year, month, d) for d in range(1, count + 1))
+    return days
+
 # Period walking ------------------------------------------------------------
 
 def _periods(schedule: Schedule):
@@ -702,7 +802,7 @@ def _periods(schedule: Schedule):
     if rule.freq == "DAILY":
         day = start
         while day.year <= 9999:
-            yield [day]
+            yield None, [day]
             try:
                 day += timedelta(days=rule.interval)
             except OverflowError:
@@ -720,7 +820,7 @@ def _periods(schedule: Schedule):
                     days.append(week_start + timedelta(days=i))
                 except OverflowError:
                     break
-            yield days
+            yield None, days
             try:
                 week_start += timedelta(days=7 * rule.interval)
             except OverflowError:
@@ -729,19 +829,20 @@ def _periods(schedule: Schedule):
         year, month = start.year, start.month
         while year <= 9999:
             days = calendar.monthrange(year, month)[1]
-            yield [date(year, month, d) for d in range(1, days + 1)]
+            yield None, [date(year, month, d) for d in range(1, days + 1)]
             month += rule.interval
             year += (month - 1) // 12
             month = (month - 1) % 12 + 1
     else:  # YEARLY
-        year = start.year
+        # With BYWEEKNO or BYEASTER the period is attributed to a
+        # week-numbering year or an Easter year, whose days can spill
+        # into the neighbouring calendar years. The walk starts one
+        # period earlier when DTSTART itself spills, so an instance
+        # in the first days of January that belongs to the previous
+        # week-year is still generated exactly once.
+        year = _attribution_year(schedule, start)
         while year <= 9999:
-            months = rule.bymonth or range(1, 13)
-            days = []
-            for month in months:
-                count = calendar.monthrange(year, month)[1]
-                days.extend(date(year, month, d) for d in range(1, count + 1))
-            yield days
+            yield year, _year_period_days(schedule, year)
             year += rule.interval
 
 
@@ -757,12 +858,23 @@ def _times(schedule: Schedule) -> list[tuple[int, int, int]]:
     )
 
 
-def _date_rejection(schedule: Schedule, day: date):
+def _date_rejection(schedule: Schedule, day: date, period_year=None):
     """None if the date survives, else (reason code, detail)."""
     rule = schedule.rule
     start = schedule.dtstart
     if rule.bymonth and day.month not in rule.bymonth:
         return "BYMONTH", f"month {day.month} is not in BYMONTH"
+    if rule.byweekno:
+        year = period_year if period_year is not None \
+            else _week_year_of(day, rule.wkst)
+        number = _week_number(day, year, rule.wkst)
+        weeks = _weeks_in_year(year, rule.wkst)
+        wanted = {value if value > 0 else weeks + value + 1
+                  for value in rule.byweekno}
+        if number not in wanted:
+            return "BYWEEKNO", f"week {number} of week-year {year} " \
+                f"({weeks} weeks) is not in BYWEEKNO=" \
+                + ",".join(map(str, rule.byweekno))
     if rule.byyearday and not _yearday_matches(day, rule.byyearday):
         ordinal = day.timetuple().tm_yday
         return "BYYEARDAY", f"day {ordinal} of {day.year} is not in " \
@@ -773,9 +885,19 @@ def _date_rejection(schedule: Schedule, day: date):
         wanted = ", ".join(str(item) for item in rule.byday)
         return "BYDAY", f"{WEEKDAYS[day.weekday()]} {day.isoformat()} " \
                         f"does not match BYDAY={wanted}"
+    if rule.byeaster:
+        year = period_year if period_year is not None \
+            else _attribution_year(schedule, day)
+        easter = easter_sunday(year)
+        offset = (day - easter).days
+        if offset not in rule.byeaster:
+            return "BYEASTER", f"{day.isoformat()} is {offset} days " \
+                f"from Easter Sunday {easter.isoformat()}, BYEASTER " \
+                "wants " + ",".join(map(str, rule.byeaster))
     # Defaults taken from DTSTART when the rule names no day selector.
     if rule.freq == "YEARLY" and not rule.byday and not rule.bymonthday \
-            and not rule.byyearday:
+            and not rule.byyearday and not rule.byweekno \
+            and not rule.byeaster:
         if not rule.bymonth and day.month != start.month:
             return "DTSTART_DEFAULT", \
                 "no BYMONTH given, so the DTSTART month is used"
@@ -954,6 +1076,131 @@ def _apply_exdates_and_rdates(schedule, zone, generated, result, trace, after=No
         trace(value.replace(tzinfo=None), "accepted", "RDATE",
               "added by RDATE")
 
+
+# Plain human explanations --------------------------------------------------
+#
+# The trace detail speaks rule parts; the explanation speaks like a
+# person answering "why is this date not there?". Same verdict, same
+# deciding part, concrete numbers from the candidate itself.
+
+_MONTH_NAMES = ("January", "February", "March", "April", "May", "June",
+                "July", "August", "September", "October", "November",
+                "December")
+_WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday",
+                  "Friday", "Saturday", "Sunday")
+_ORDINALS = ("first", "second", "third", "fourth", "fifth")
+
+
+def _human_date(day: date) -> str:
+    return f"{day.day} {_MONTH_NAMES[day.month - 1]} {day.year}"
+
+
+def _ordinal_word(number: int) -> str:
+    if 1 <= number <= 5:
+        return _ORDINALS[number - 1]
+    return f"{number}th"
+
+
+def _byday_wanted_text(schedule: Schedule) -> str:
+    parts = []
+    for item in schedule.rule.byday:
+        name = _WEEKDAY_NAMES[item.weekday]
+        if item.ordinal is None:
+            parts.append(f"every {name}")
+        elif item.ordinal > 0:
+            parts.append(f"the {_ordinal_word(item.ordinal)} {name}")
+        elif item.ordinal == -1:
+            parts.append(f"the last {name}")
+        else:
+            parts.append(f"the {_ordinal_word(-item.ordinal)} "
+                         f"{name} from the end")
+    return " or ".join(parts)
+
+
+def human_explanation(schedule: Schedule, candidate: datetime,
+                      status: str, reason: str, detail: str) -> str:
+    """One plain sentence for a kept or dropped candidate."""
+    rule = schedule.rule
+    day = candidate.date()
+    when = _human_date(day)
+    kept = status == "accepted"
+    verb = "is kept" if kept else "is dropped"
+    if reason == "BYDAY" and rule.byday:
+        wanted = _byday_wanted_text(schedule)
+        scope = "of the month" if rule.freq in ("MONTHLY", "YEARLY") \
+            and any(item.ordinal for item in rule.byday) else ""
+        position = (day.day - 1) // 7 + 1
+        return (f"{when} {verb} because the rule asks for {wanted} "
+                f"{scope}, and {when} is the "
+                f"{_ordinal_word(position)} "
+                f"{_WEEKDAY_NAMES[day.weekday()]} of "
+                f"{_MONTH_NAMES[day.month - 1]}.").replace("  ", " ")
+    if reason == "BYWEEKNO" or (kept and rule.byweekno):
+        year = _week_year_of(day, rule.wkst)
+        number = _week_number(day, year, rule.wkst)
+        weeks = _weeks_in_year(year, rule.wkst)
+        return (f"{when} {verb} because it falls in week {number} of "
+                f"week-year {year}, which has {weeks} weeks, and the "
+                f"rule names week "
+                + ", ".join(str(v) for v in rule.byweekno) + ".")
+    if reason == "BYEASTER" or (kept and rule.byeaster):
+        year = _attribution_year(schedule, day)
+        easter = easter_sunday(year)
+        offset = (day - easter).days
+        if offset == 0:
+            relation = f"it is Easter Sunday itself ({_human_date(easter)})"
+        elif offset < 0:
+            relation = (f"it is {-offset} day"
+                        f"{'s' if offset != -1 else ''} before Easter "
+                        f"Sunday ({_human_date(easter)})")
+        else:
+            relation = (f"it is {offset} day"
+                        f"{'s' if offset != 1 else ''} after Easter "
+                        f"Sunday ({_human_date(easter)})")
+        return (f"{when} {verb} because {relation}, and the rule "
+                f"names offset "
+                + ", ".join(str(v) for v in rule.byeaster) + ".")
+    if reason == "BYMONTHDAY":
+        return (f"{when} {verb} because the rule names day "
+                + ", ".join(str(v) for v in rule.bymonthday)
+                + f" of the month, and this is day {day.day}.")
+    if reason == "BYMONTH":
+        return (f"{when} {verb} because the rule only runs in "
+                + ", ".join(_MONTH_NAMES[v - 1] for v in rule.bymonth)
+                + f", and this is {_MONTH_NAMES[day.month - 1]}.")
+    if reason == "BYYEARDAY":
+        ordinal = day.timetuple().tm_yday
+        return (f"{when} {verb} because it is day {ordinal} of "
+                f"{day.year}, and the rule names day "
+                + ", ".join(str(v) for v in rule.byyearday) + ".")
+    if reason == "BYSETPOS":
+        return f"{when} {verb} because {detail}."
+    if reason == "COUNT":
+        return (f"{when} {verb} because the rule already produced "
+                f"its {rule.count} occurrences before this date.")
+    if reason == "UNTIL":
+        return f"{when} {verb} because it is after the rule end date."
+    if reason == "INTERVAL":
+        return (f"{when} {verb} because the rule only visits one "
+                f"{rule.freq.lower()} period in every {rule.interval}, "
+                f"and this period is skipped.")
+    if reason == "EXDATE":
+        return f"{when} {verb} because it is listed as an exception."
+    if reason == "RDATE":
+        return f"{when} {verb} because it was added explicitly."
+    if reason == "DST_GAP":
+        return (f"{when} {verb} because that local time never happens "
+                f"in {schedule.tzid}: the clocks jump forward over it.")
+    if reason == "BEFORE_DTSTART":
+        return f"{when} {verb} because it is before the series starts."
+    if reason in ("BYHOUR", "BYMINUTE", "BYSECOND"):
+        return (f"{when} at {candidate:%H:%M:%S} {verb} because "
+                f"{detail}.")
+    if kept:
+        return f"{when} {verb} because it matches every part of the rule."
+    return f"{when} {verb} because {detail}."
+
+
 def explain_candidate(schedule: Schedule, candidate: datetime) -> dict:
     """Answer the question a person actually asks: why is this date
     in, or out?
@@ -981,7 +1228,9 @@ def explain_candidate(schedule: Schedule, candidate: datetime) -> dict:
 
     def verdict(status, reason, detail, **extra):
         answer = {"candidate": wall.isoformat(), "status": status,
-                  "reason": reason, "detail": detail}
+                  "reason": reason, "detail": detail,
+                  "explanation": human_explanation(
+                      schedule, wall, status, reason, detail)}
         answer.update(extra)
         return answer
 
@@ -1029,7 +1278,8 @@ def explain_candidate(schedule: Schedule, candidate: datetime) -> dict:
                        f"this {rule.freq.lower()} period is skipped by "
                        f"INTERVAL={rule.interval}, the rule visits one "
                        f"period in every {rule.interval}")
-    rejection = _date_rejection(schedule, wall.date())
+    rejection = _date_rejection(
+        schedule, wall.date(), _attribution_year(schedule, wall.date()))
     if rejection is not None:
         code, detail = rejection
         return verdict("rejected", code, detail)
@@ -1154,7 +1404,8 @@ def _on_interval_grid(schedule: Schedule, wall: datetime) -> bool:
     if rule.freq == "MONTHLY":
         months = (day.year - start.year) * 12 + day.month - start.month
         return months % rule.interval == 0
-    return (day.year - start.year) % rule.interval == 0
+    return (_attribution_year(schedule, day)
+            - _attribution_year(schedule, start)) % rule.interval == 0
 
 
 def _candidate_position(schedule: Schedule, wall: datetime, times):
@@ -1179,13 +1430,13 @@ def _candidate_position(schedule: Schedule, wall: datetime, times):
         count = calendar.monthrange(day.year, day.month)[1]
         period = [date(day.year, day.month, d) for d in range(1, count + 1)]
     else:
-        period = []
-        for month in rule.bymonth or range(1, 13):
-            count = calendar.monthrange(day.year, month)[1]
-            period.extend(date(day.year, month, d)
-                          for d in range(1, count + 1))
+        period_year = _attribution_year(schedule, day)
+        period = _year_period_days(schedule, period_year)
     surviving = [d for d in period
-                 if _date_rejection(schedule, d) is None]
+                 if _date_rejection(
+                     schedule, d,
+                     _attribution_year(schedule, day)
+                     if rule.freq == "YEARLY" else None) is None]
     total = len(surviving) * len(times)
     day_index = surviving.index(day)
     time_index = times.index((wall.hour, wall.minute, wall.second))

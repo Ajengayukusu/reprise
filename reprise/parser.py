@@ -23,9 +23,10 @@ MAX_LIST_VALUES = 366
 SUPPORTED_FREQS = ("YEARLY", "MONTHLY", "WEEKLY", "DAILY",
                    "HOURLY", "MINUTELY", "SECONDLY")
 SUBDAILY_FREQS = ("HOURLY", "MINUTELY", "SECONDLY")
-UNSUPPORTED_PARTS = ("BYWEEKNO", "BYEASTER")
+UNSUPPORTED_PARTS = ()
 KNOWN_PARTS = {
-    "FREQ", "INTERVAL", "COUNT", "UNTIL", "BYMONTH", "BYYEARDAY",
+    "FREQ", "INTERVAL", "COUNT", "UNTIL", "BYMONTH", "BYWEEKNO",
+    "BYYEARDAY", "BYEASTER",
     "BYMONTHDAY", "BYDAY", "BYSETPOS", "BYHOUR", "BYMINUTE", "BYSECOND",
     "WKST",
 }
@@ -119,10 +120,29 @@ def parse_rrule(text: str) -> Rule:
             "(RFC 5545 section 3.3.10)",
             part="BYYEARDAY",
         )
+    if "BYWEEKNO" in raw and freq != "YEARLY":
+        raise ParseError(
+            f"BYWEEKNO must not be used with FREQ={freq}, only YEARLY "
+            "(RFC 5545 section 3.3.10)",
+            part="BYWEEKNO",
+        )
+    if "BYWEEKNO" in raw and any(item.ordinal for item in byday):
+        raise ParseError(
+            "ordinal BYDAY such as 2TU must not be used with BYWEEKNO "
+            "(RFC 5545 section 3.3.10)",
+            part="BYDAY",
+        )
+    if "BYEASTER" in raw and freq != "YEARLY":
+        raise ParseError(
+            f"BYEASTER must not be used with FREQ={freq}, only YEARLY; "
+            "BYEASTER is a declared extension, not part of RFC 5545",
+            part="BYEASTER",
+        )
 
     if "BYSETPOS" in raw and not any(
         name in raw for name in
-        ("BYMONTH", "BYYEARDAY", "BYMONTHDAY", "BYDAY", "BYHOUR",
+        ("BYMONTH", "BYWEEKNO", "BYYEARDAY", "BYEASTER",
+         "BYMONTHDAY", "BYDAY", "BYHOUR",
          "BYMINUTE", "BYSECOND")
     ):
         raise ParseError(
@@ -141,8 +161,11 @@ def parse_rrule(text: str) -> Rule:
         count=count,
         until=until,
         bymonth=_int_list(raw.get("BYMONTH"), "BYMONTH", 1, 12),
+        byweekno=_int_list(raw.get("BYWEEKNO"), "BYWEEKNO", -53, 53,
+                           skip_zero=True),
         byyearday=_int_list(raw.get("BYYEARDAY"), "BYYEARDAY", -366, 366,
                             skip_zero=True),
+        byeaster=_int_list(raw.get("BYEASTER"), "BYEASTER", -366, 366),
         bymonthday=_int_list(raw.get("BYMONTHDAY"), "BYMONTHDAY", -31, 31, skip_zero=True),
         byday=byday,
         bysetpos=_int_list(raw.get("BYSETPOS"), "BYSETPOS", -366, 366, skip_zero=True),

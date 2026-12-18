@@ -39,7 +39,7 @@ class Cli(unittest.TestCase):
     def test_invalid_input_exit_2_named_error(self):
         code, _, err = run_cli([
             "expand", "--dtstart", "20261219T090000", "--rrule",
-            "FREQ=YEARLY;BYWEEKNO=20;COUNT=2"])
+            "FREQ=MONTHLY;BYWEEKNO=20;COUNT=2"])
         self.assertEqual(code, 2)
         self.assertIn("BYWEEKNO", err)
 

@@ -330,13 +330,14 @@ class YearDay(unittest.TestCase):
 
 class UnsupportedStillNamed(unittest.TestCase):
     def test_byweekno_and_byeaster_named(self):
-        for rule in ("FREQ=YEARLY;BYWEEKNO=20", "FREQ=YEARLY;BYWEEKNO=-1",
-                     "FREQ=YEARLY;BYEASTER=0"):
+        # Both are supported with YEARLY now (tests/test_weekno_easter.py);
+        # other frequencies are still rejected by name.
+        for rule in ("FREQ=MONTHLY;BYWEEKNO=20", "FREQ=WEEKLY;BYWEEKNO=-1",
+                     "FREQ=DAILY;BYEASTER=0"):
             with self.subTest(rule=rule):
                 with self.assertRaises(RepriseError) as caught:
                     parse_rrule(rule)
-                self.assertIn("outside the declared subset",
-                              str(caught.exception))
+                self.assertIn("only YEARLY", str(caught.exception))
 
     def test_ordinal_byday_needs_monthly_or_yearly(self):
         for freq in ("HOURLY", "MINUTELY", "SECONDLY"):

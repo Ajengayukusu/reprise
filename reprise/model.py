@@ -29,7 +29,9 @@ class Rule:
     count: int | None = None
     until: date | datetime | None = None
     bymonth: tuple[int, ...] = ()
+    byweekno: tuple[int, ...] = ()
     byyearday: tuple[int, ...] = ()
+    byeaster: tuple[int, ...] = ()
     bymonthday: tuple[int, ...] = ()
     byday: tuple[ByDay, ...] = ()
     bysetpos: tuple[int, ...] = ()
@@ -49,8 +51,12 @@ class Rule:
             parts.append("UNTIL=" + _format_until(self.until))
         if self.bymonth:
             parts.append("BYMONTH=" + ",".join(map(str, self.bymonth)))
+        if self.byweekno:
+            parts.append("BYWEEKNO=" + ",".join(map(str, self.byweekno)))
         if self.byyearday:
             parts.append("BYYEARDAY=" + ",".join(map(str, self.byyearday)))
+        if self.byeaster:
+            parts.append("BYEASTER=" + ",".join(map(str, self.byeaster)))
         if self.bymonthday:
             parts.append("BYMONTHDAY=" + ",".join(map(str, self.bymonthday)))
         if self.byday:
@@ -121,6 +127,7 @@ class TraceEntry:
     status: str  # accepted or rejected
     reason: str  # stable machine-readable code, for example BYDAY
     detail: str
+    explanation: str = ""  # the same verdict in plain human words
 
     def to_dict(self) -> dict:
         return {
@@ -128,6 +135,7 @@ class TraceEntry:
             "status": self.status,
             "reason": self.reason,
             "detail": self.detail,
+            "explanation": self.explanation,
         }
 
 

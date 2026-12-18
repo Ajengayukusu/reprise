@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 from reprise.engine import expand, explain_candidate
-from reprise.parser import build_schedule
+from reprise.parser import build_schedule, parse_ics
 
 ROOT = Path(__file__).resolve().parent.parent
 LIMIT = 60
@@ -130,6 +130,33 @@ EXPAND_CASES = [
     ("2026-01-01T09:00", None, "FREQ=YEARLY;BYDAY=-1SU;COUNT=4"),
     ("2026-01-01T09:00", "UTC", "FREQ=DAILY;UNTIL=20260105T090000Z"),
     ("2026-01-01T09:00", None, "FREQ=DAILY;INTERVAL=7;BYDAY=MO;COUNT=6"),
+
+    # MINUTELY and SECONDLY, limits and jumps.
+    ("2026-01-01T09:00", None, "FREQ=MINUTELY;INTERVAL=45;COUNT=6"),
+    ("2026-01-01T09:00", None, "FREQ=MINUTELY;BYHOUR=9,17;COUNT=6"),
+    ("2026-01-01T09:30", None, "FREQ=MINUTELY;BYMINUTE=0,30;COUNT=6"),
+    ("2026-01-01T09:00:00", None, "FREQ=MINUTELY;BYSECOND=0,45;BYSETPOS=-1;COUNT=4"),
+    ("2026-03-08T01:58", "America/New_York", "FREQ=MINUTELY;COUNT=6"),
+    ("2026-01-01T09:00:00", None, "FREQ=SECONDLY;INTERVAL=90;COUNT=6"),
+    ("2026-01-01T09:00:00", None, "FREQ=SECONDLY;BYSECOND=0,30;COUNT=6"),
+    ("2026-01-01T09:00:00", None, "FREQ=SECONDLY;BYMINUTE=0;COUNT=4"),
+    ("2026-01-01T09:00:00", None, "FREQ=SECONDLY;BYDAY=MO;COUNT=3"),
+    ("2026-11-01T00:59:58", "America/New_York", "FREQ=SECONDLY;COUNT=6"),
+    ("2026-01-01T09:00:00", None, "FREQ=SECONDLY;BYHOUR=9;BYMINUTE=0;BYSECOND=0;COUNT=3"),
+    # BYYEARDAY, BYWEEKNO, BYEASTER.
+    ("2026-01-01T09:00", None, "FREQ=YEARLY;BYYEARDAY=1,-1;COUNT=4"),
+    ("2024-01-01T09:00", None, "FREQ=YEARLY;BYYEARDAY=60;COUNT=3"),
+    ("2023-01-01T09:00", None, "FREQ=YEARLY;BYYEARDAY=366;COUNT=2"),
+    ("2026-01-01T09:00", None, "FREQ=HOURLY;BYYEARDAY=1;COUNT=3"),
+    ("19970512T090000", None, "FREQ=YEARLY;BYWEEKNO=20;BYDAY=MO;COUNT=3"),
+    ("20240101T090000", None, "FREQ=YEARLY;BYWEEKNO=1;BYDAY=MO;COUNT=3"),
+    ("20260101T090000", None, "FREQ=YEARLY;BYWEEKNO=-1;BYDAY=SU;COUNT=3"),
+    ("20260101T090000", None, "FREQ=YEARLY;BYWEEKNO=53;BYDAY=MO;COUNT=2"),
+    ("20251201T090000", None, "FREQ=YEARLY;BYWEEKNO=1;BYDAY=SU;WKST=SU;COUNT=2"),
+    ("20260101T090000", None, "FREQ=YEARLY;BYEASTER=0;COUNT=3"),
+    ("20260101T090000", None, "FREQ=YEARLY;BYEASTER=-2,1;COUNT=4"),
+    ("20260101T090000", None, "FREQ=YEARLY;BYEASTER=-46,49;COUNT=2"),
+    ("20260101T090000", None, "FREQ=YEARLY;INTERVAL=2;BYEASTER=0;COUNT=3"),
 ]
 
 # (dtstart, tzid, rrule, candidate wall time)
@@ -204,15 +231,32 @@ WHY_CASES = [
      "2026-01-01T12:00"),
     ("2026-01-01T09:00", None, "FREQ=YEARLY;INTERVAL=2;COUNT=3",
      "2027-01-01T09:00"),
+
+    ("19970512T090000", None, "FREQ=YEARLY;BYWEEKNO=20;BYDAY=MO;COUNT=3",
+     "1998-05-11T09:00"),
+    ("19970512T090000", None, "FREQ=YEARLY;BYWEEKNO=20;BYDAY=MO;COUNT=3",
+     "1998-05-18T09:00"),
+    ("20260101T090000", None, "FREQ=YEARLY;BYEASTER=-2,0;COUNT=4",
+     "2026-04-03T09:00"),
+    ("20260101T090000", None, "FREQ=YEARLY;BYEASTER=-2,0;COUNT=4",
+     "2026-04-04T09:00"),
+    ("2026-01-01T09:00", None, "FREQ=MINUTELY;INTERVAL=45;COUNT=6",
+     "2026-01-01T09:45"),
+    ("2026-01-01T09:00", None, "FREQ=MINUTELY;INTERVAL=45;COUNT=6",
+     "2026-01-01T09:30"),
+    ("2026-01-01T09:00:00", None, "FREQ=SECONDLY;BYSECOND=0,30;COUNT=6",
+     "2026-01-01T09:00:15"),
+    ("2026-01-01T09:00", None, "FREQ=YEARLY;BYYEARDAY=60;COUNT=3",
+     "2026-03-01T09:00"),
 ]
 
 # Outside the playground subset or malformed: named rejection, no answer.
 REJECT_CASES = [
-    ("2026-01-01T09:00", None, "FREQ=MINUTELY;COUNT=5", "FREQ"),
-    ("2026-01-01T09:00", None, "FREQ=SECONDLY;COUNT=5", "FREQ"),
-    ("2026-01-01T09:00", None, "FREQ=YEARLY;BYYEARDAY=60;COUNT=3", "BYYEARDAY"),
-    ("2026-01-01T09:00", None, "FREQ=YEARLY;BYWEEKNO=20;COUNT=3", "BYWEEKNO"),
-    ("2026-01-01T09:00", None, "FREQ=YEARLY;BYEASTER=1;COUNT=3", "BYEASTER"),
+    ("2026-01-01T09:00", None, "FREQ=MONTHLY;BYWEEKNO=20;COUNT=3", "BYWEEKNO"),
+    ("2026-01-01T09:00", None, "FREQ=DAILY;BYEASTER=1;COUNT=3", "BYEASTER"),
+    ("2026-01-01T09:00", None, "FREQ=DAILY;BYYEARDAY=60;COUNT=3", "BYYEARDAY"),
+    ("2026-01-01T09:00", None, "FREQ=YEARLY;BYWEEKNO=54;COUNT=3", "BYWEEKNO"),
+    ("2026-01-01T09:00", None, "FREQ=YEARLY;BYEASTER=367;COUNT=3", "BYEASTER"),
     ("2026-01-01T09:00", None, "FREQ=DAILY;BYFOO=1;COUNT=3", "BYFOO"),
     ("2026-01-01T09:00", None, "COUNT=3", "FREQ"),
     ("2026-01-01T09:00", None, "FREQ=DAILY;COUNT=3;UNTIL=20260110T000000", "COUNT"),
@@ -232,6 +276,49 @@ REJECT_CASES = [
 ]
 
 
+# Inputs carrying EXDATE, RDATE, or a whole .ics event. Each dict is
+# passed to the playground as is; the Python side builds the same
+# schedule through build_schedule or parse_ics.
+EXTRA_CASES = [
+    {"dtstart": "2026-01-30T09:00", "tzid": "Asia/Jakarta",
+     "rrule": "FREQ=MONTHLY;BYDAY=-1FR;COUNT=4",
+     "exdates": ["2026-02-27T09:00"],
+     "rdates": ["2026-03-01T09:00"]},
+    {"dtstart": "2026-01-01T09:00", "tzid": None,
+     "rrule": "FREQ=DAILY;COUNT=5",
+     "exdates": ["2026-01-02T09:00", "2026-01-04T09:00"],
+     "rdates": ["2026-01-10T09:00", "2026-01-03T09:00"]},
+    {"dtstart": "2026-01-01", "tzid": None,
+     "rrule": "FREQ=WEEKLY;COUNT=4",
+     "exdates": ["2026-01-08"], "rdates": ["2026-01-09"]},
+    {"ics": "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n"
+            "DTSTART;TZID=Asia/Jakarta:20260130T090000\r\n"
+            "RRULE:FREQ=MONTHLY;BYDAY=-1FR;COUNT=4\r\n"
+            "EXDATE;TZID=Asia/Jakarta:20260227T090000\r\n"
+            "RDATE;TZID=Asia/Jakarta:20260301T090000\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"},
+    {"ics": "BEGIN:VEVENT\nDTSTART:20260101T090000\n"
+            "RRULE:FREQ=YEARLY;BYEASTER=-2,0,1;COUNT=3\n"
+            "SUMMARY:Easter break\nEND:VEVENT\n"},
+    {"ics": "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260101\n"
+            "RRULE:FREQ=YEARLY;BYWEEKNO=1;BYDAY=MO;COUNT=3\n"
+            "END:VEVENT\n"},
+]
+
+# Two rules side by side: only-a, only-b, and both must match the
+# Python engine occurrence sets exactly.
+COMPARE_CASES = [
+    ({"dtstart": "2026-01-30T09:00", "tzid": "Asia/Jakarta",
+      "rrule": "FREQ=MONTHLY;BYDAY=-1FR;COUNT=6", "limit": LIMIT},
+     {"dtstart": "2026-01-25T09:00", "tzid": "Asia/Jakarta",
+      "rrule": "FREQ=MONTHLY;COUNT=6", "limit": LIMIT}),
+    ({"dtstart": "2026-01-01T09:00", "tzid": None,
+      "rrule": "FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=9", "limit": LIMIT},
+     {"dtstart": "2026-01-01T09:00", "tzid": None,
+      "rrule": "FREQ=WEEKLY;BYDAY=MO,FR;COUNT=6", "limit": LIMIT}),
+]
+
+
 @unittest.skipUnless(shutil.which("node"),
                      "Node is not installed, playground port unproven here")
 class PlaygroundDifferential(unittest.TestCase):
@@ -239,7 +326,9 @@ class PlaygroundDifferential(unittest.TestCase):
     def setUpClass(cls):
         battery = {
             "expand": [{"dtstart": d, "tzid": t, "rrule": r, "limit": LIMIT}
-                       for d, t, r in EXPAND_CASES],
+                       for d, t, r in EXPAND_CASES] +
+                      [dict(case, limit=LIMIT) for case in EXTRA_CASES],
+            "compare": [{"a": a, "b": b} for a, b in COMPARE_CASES],
             "why": [{"dtstart": d, "tzid": t, "rrule": r, "candidate": c}
                     for d, t, r, c in WHY_CASES],
             "reject": [{"dtstart": d, "tzid": t, "rrule": r}
@@ -254,12 +343,25 @@ class PlaygroundDifferential(unittest.TestCase):
         cls.results = json.loads(proc.stdout)
 
     def test_expand_matches_python_engine(self):
-        self.assertEqual(len(self.results["expand"]), len(EXPAND_CASES))
-        for (dtstart, tzid, rrule), got in zip(
-                EXPAND_CASES, self.results["expand"]):
-            with self.subTest(dtstart=dtstart, tzid=tzid, rrule=rrule):
+        total = len(EXPAND_CASES) + len(EXTRA_CASES)
+        self.assertEqual(len(self.results["expand"]), total)
+        cases = [(d, t, r, None) for d, t, r in EXPAND_CASES] + \
+            [(None, None, None, case) for case in EXTRA_CASES]
+        for (dtstart, tzid, rrule, extra), got in zip(
+                cases, self.results["expand"]):
+            with self.subTest(dtstart=dtstart, tzid=tzid, rrule=rrule,
+                              extra=extra):
                 self.assertNotIn("error", got, got.get("error"))
-                schedule = build_schedule(dtstart, rrule, tzid=tzid)
+                if extra is not None and "ics" in extra:
+                    schedule = parse_ics(extra["ics"])
+                elif extra is not None:
+                    schedule = build_schedule(
+                        extra["dtstart"], extra["rrule"],
+                        tzid=extra.get("tzid"),
+                        exdate_texts=extra.get("exdates", ()),
+                        rdate_texts=extra.get("rdates", ()))
+                else:
+                    schedule = build_schedule(dtstart, rrule, tzid=tzid)
                 expected = expand(schedule, limit=LIMIT)
                 self.assertEqual(
                     got["occurrences"],
@@ -267,6 +369,9 @@ class PlaygroundDifferential(unittest.TestCase):
                 self.assertEqual(got["generated"], expected.generated)
                 self.assertEqual(got["end_reason"], expected.end_reason)
                 self.assertEqual(got["truncated"], expected.truncated)
+                self.assertTrue(
+                    all(got["trace_explanations"]),
+                    "every trace entry carries a human explanation")
 
     def test_why_matches_python_engine(self):
         self.assertEqual(len(self.results["why"]), len(WHY_CASES))
@@ -282,6 +387,34 @@ class PlaygroundDifferential(unittest.TestCase):
                 self.assertEqual(got["reason"], expected["reason"])
                 self.assertEqual(got["instance"],
                                  expected.get("instance"))
+                self.assertEqual(got["explanation"],
+                                 expected["explanation"])
+
+    def test_compare_matches_python_engine(self):
+        self.assertEqual(len(self.results["compare"]), len(COMPARE_CASES))
+        for (input_a, input_b), got in zip(
+                COMPARE_CASES, self.results["compare"]):
+            with self.subTest(a=input_a["rrule"], b=input_b["rrule"]):
+                self.assertNotIn("error", got, got.get("error"))
+                sets = []
+                for item in (input_a, input_b):
+                    schedule = build_schedule(
+                        item["dtstart"], item["rrule"],
+                        tzid=item.get("tzid"))
+                    sets.append({occ.start.isoformat() for occ in
+                                 expand(schedule, limit=LIMIT).occurrences})
+                self.assertEqual(got["onlyA"], len(sets[0] - sets[1]))
+                self.assertEqual(got["onlyB"], len(sets[1] - sets[0]))
+                self.assertEqual(got["both"], len(sets[0] & sets[1]))
+                for row in got["rows"]:
+                    if row["status"] == "only-a":
+                        self.assertIn(row["a"], sets[0] - sets[1])
+                        self.assertIsNone(row["b"])
+                    elif row["status"] == "only-b":
+                        self.assertIn(row["b"], sets[1] - sets[0])
+                        self.assertIsNone(row["a"])
+                    else:
+                        self.assertIn(row["a"], sets[0] & sets[1])
 
     def test_outside_subset_rejected_by_name(self):
         self.assertEqual(len(self.results["reject"]), len(REJECT_CASES))

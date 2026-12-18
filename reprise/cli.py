@@ -183,6 +183,7 @@ def _cmd_why(args) -> int:
         mark = "keep" if answer["status"] == "accepted" else "drop"
         print(f"{mark}  {answer['candidate']}  [{answer['reason']}] "
               f"{answer['detail']}")
+        print(f"      {answer['explanation']}")
     return 0
 
 
