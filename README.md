@@ -2,16 +2,31 @@
 
 **Discipline: Precision, Code Olympics Winter Championship 2026.**
 
-Reprise is a recurrence rule engine that explains itself. Give it an
-iCalendar style `DTSTART` and `RRULE`, and it expands the occurrences
-*and* shows a decision trace: every candidate date, kept or dropped, with
-the exact rule part that decided it. When a calendar series lands on the
-wrong day, Reprise tells you why, in rule terms, instead of leaving you to
-guess.
+**Recurring schedules go wrong quietly.** Payday lands a week early, a
+shift rotation skips a weekend, a 02:30 meeting vanishes on the day the
+clocks jump. Every calendar tool will tell you the dates it picked.
+Almost none will tell you why the date you expected is not there.
 
-Python standard library only. No install step, no accounts, no keys.
+Reprise does. Give it an iCalendar style `DTSTART` and `RRULE`, and it
+expands the occurrences *and* shows a decision trace: every candidate
+date, kept or dropped, with the exact rule part that decided it. Or ask
+about one date directly, and get one answer in rule terms:
+
+```bash
+python3 -m reprise why --dtstart 2026-01-30T09:00 --tz Asia/Jakarta \
+  --rrule 'FREQ=MONTHLY;BYDAY=-1FR;COUNT=6' --date 2026-02-20T09:00
+# drop  2026-02-20T09:00:00  [BYDAY] FR 2026-02-20 does not match BYDAY=-1FR
+```
+
+Python 3.9 or newer, standard library only. No install step, no
+accounts, no keys. Time zones come from the system IANA database
+through `zoneinfo`, so a machine with no tzdata needs the `tzdata`
+package or a system zoneinfo database.
 
 ![The Reprise web timeline, expanding the last Friday rule](docs/timeline.png)
+
+**Watch it run:** [59 second demo video](docs/demo.mp4), real CLI output
+and the real web timeline, nothing mocked.
 
 ## Run it in one minute
 
@@ -44,6 +59,7 @@ python3 -m reprise next --dtstart 20261219T090000 --tz Asia/Jakarta \
 python3 -m reprise conflicts --ics examples/weekly-sync.ics \
   --ics2 examples/focus-block.ics --duration 60
 python3 -m reprise check --dtstart 20261219T090000 --rrule 'FREQ=DAILY;COUNT=3'
+python3 -m reprise expand --ics examples/weekly-sync.ics --ics-out occurrences.ics
 ```
 
 Exit code 0 means success. Exit code 2 means the input was rejected, with
@@ -63,12 +79,19 @@ the offending part named on stderr, for example
   to refill `COUNT`) and `RDATE` (additions merge in, duplicates kept once).
 - Reads one `VEVENT` from an `.ics` file, including folded lines and
   `TZID` parameters.
-- Explains itself: the trace names `BYDAY`, `BYMONTHDAY`, `BYSETPOS`,
+- Explains itself: the trace names `BYDAY`, `BYMONTHDAY`, `BYSETPOS`
+  with the candidate position, `INTERVAL` for whole skipped periods,
   `COUNT`, `UNTIL`, `EXDATE`, `DST_GAP`, and every other deciding part.
+- Answers one date directly (`why` command, and "Why is this date in,
+  or out?" in the web timeline), including dates inside periods the
+  rule skips and dates after `COUNT` ran out, which a period trace
+  alone cannot show.
+- Exports occurrences to a plain `.ics` file (`--ics-out`) or JSON.
 - Finds the next occurrence after a moment, and overlaps between two
   schedules.
-- Serves a small web timeline with example rules, occurrences, and a
-  filterable decision trace.
+- Serves a small web timeline with real cases (payday, shift rotation,
+  rent on the 31st, daylight saving), occurrences, a filterable
+  decision trace, and the one-date question.
 
 ## Decisions that matter
 
@@ -117,12 +140,15 @@ never silently:
   by name. `VTIMEZONE` blocks are not read; zone names come from the IANA
   database through `zoneinfo`.
 - Leap seconds are not supported; `BYSECOND=60` is rejected.
+- A `DTSTART` inside a daylight saving gap is treated as a generated
+  instance and ignored, like any other generated gap time. An explicit
+  `RDATE` in a gap is read with the offset from before the gap.
 - Expansion stops after a century with no occurrence (four centuries for
   `FREQ=YEARLY`) and reports `truncated`, instead of scanning forever.
 
 ## Edge cases, named and tested
 
-Every claim above has a test. The suite covers, by name:
+The suite is 124 tests. It covers, by name:
 
 - RFC 5545 worked examples, including daily until, every other week,
   weekly Tuesday and Thursday, and monthly first Friday.
@@ -138,8 +164,15 @@ Every claim above has a test. The suite covers, by name:
   never a crash.
 - Property tests against an independent day stepping oracle that shares no
   code with the engine.
-- CLI exit codes and JSON shape, web payload type checks and limit
-  clamping.
+- CLI exit codes and JSON shape, web payload type checks, HTTP surface
+  (query strings, wrong methods, wrong content type, giant integers),
+  and the `why` verdicts for kept, skipped-period, count-exhausted,
+  gap, excluded, and wrong-hour dates.
+- Offset `DTSTART` normalised to UTC, `EXDATE` and `RDATE` carrying
+  their own `TZID`, Pacific/Apia skipped day, Lord Howe half-hour gap,
+  Kathmandu quarter-hour offset, conflicts, `WKST` grids, and a rule
+  naming every second of a year answered by streaming, not by building
+  31 million candidates.
 
 ## Ready now / Proof
 
@@ -150,16 +183,17 @@ Every claim above has a test. The suite covers, by name:
 | DST gap ignored, not counted | `tests/test_dst.py`, and the March 2026 command above |
 | Hostile input fails loudly | `tests/test_hostile.py`, exit code 2 from the CLI |
 | Trace names the deciding part | `--explain` flag, web Decision trace section |
-| No dependencies to install | Standard library imports only, `grep -R "^import" reprise` |
+| No dependencies to install | Standard library only, `grep -RhoE '^(import|from) [a-z_]+' reprise` |
 | Web timeline works locally | `python3 -m reprise serve`, then http://127.0.0.1:8765/ |
+| One date explained | `python3 -m reprise why ... --date 2026-02-20T09:00`, `tests/test_upgrade.py` WhyMode |
 
 ## How AI tools were used
 
 AI tools were used to design, write, and test this project during the
 72 hour window, under the entrant's direction. The concept, lane choice,
 declared subset, and daylight saving policy were decided before coding.
-Every behaviour claimed here is backed by a test in this repository that
-anyone can rerun, and the code is structured so each module can be
+The behaviours claimed above are covered by tests in this repository
+that anyone can rerun, and the code is structured so each module can be
 explained on its own: `parser.py` rejects, `engine.py` expands and
 explains, `cli.py` and `web.py` are thin shells over the same core.
 

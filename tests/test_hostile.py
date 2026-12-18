@@ -37,7 +37,8 @@ class HostileRules(unittest.TestCase):
 
     def test_duplicate_part_and_value(self):
         self.assert_rejected("FREQ=DAILY;FREQ=WEEKLY", "duplicate")
-        self.assert_rejected("FREQ=DAILY;BYMONTH=1,1", "repeats")
+        # Duplicate BY values are a set in RFC 5545, deduplicated.
+        self.assertEqual(parse_rrule("FREQ=DAILY;BYMONTH=1,1").bymonth, (1,))
 
     def test_count_and_until_together(self):
         self.assert_rejected(
@@ -47,7 +48,6 @@ class HostileRules(unittest.TestCase):
         cases = [
             ("FREQ=DAILY;INTERVAL=0", "INTERVAL"),
             ("FREQ=DAILY;INTERVAL=-2", "INTERVAL"),
-            ("FREQ=DAILY;COUNT=0", "COUNT"),
             ("FREQ=MONTHLY;BYMONTH=13", "BYMONTH"),
             ("FREQ=MONTHLY;BYMONTHDAY=0", "BYMONTHDAY"),
             ("FREQ=MONTHLY;BYMONTHDAY=32", "BYMONTHDAY"),
@@ -129,9 +129,12 @@ class HostileSchedules(unittest.TestCase):
             tzid="Asia/Jakarta")
         self.assert_schedule_rejected(
             "UNTIL", "20261219", "FREQ=DAILY;UNTIL=20261231T000000")
-        self.assert_schedule_rejected(
-            "before DTSTART", "20261219T090000",
-            "FREQ=DAILY;UNTIL=20261201T090000")
+        # UNTIL before DTSTART is an empty set, not an error.
+        empty = build_schedule("20261219T090000",
+                               "FREQ=DAILY;UNTIL=20261201T090000")
+        self.assertEqual(expand(empty, limit=5).occurrences, [])
+        zero = build_schedule("20261219T090000", "FREQ=DAILY;COUNT=0")
+        self.assertEqual(expand(zero, limit=5).occurrences, [])
 
     def test_byhour_needs_datetime_start(self):
         self.assert_schedule_rejected(
@@ -200,10 +203,6 @@ class ParserFuzzer(unittest.TestCase):
                 pass
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ReviewRegressions(unittest.TestCase):
     def test_bysetpos_needs_another_by_part(self):
         with self.assertRaises(RepriseError) as caught:
@@ -240,3 +239,7 @@ class ReviewRegressions(unittest.TestCase):
         days = [item.start.day
                 for item in expand(schedule, limit=2).occurrences]
         self.assertEqual(days, [21, 22])
+
+
+if __name__ == "__main__":
+    unittest.main()

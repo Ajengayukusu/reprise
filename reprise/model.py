@@ -135,6 +135,10 @@ class Expansion:
     truncated: bool = False
     trace_truncated: bool = False
     generated: int = 0  # instances the rule produced before EXDATE removal
+    # Why the walk stopped: count, until, limit, no_occurrence, or
+    # window_end. Stated plainly so no surface has to guess whether
+    # more occurrences exist.
+    end_reason: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -143,4 +147,5 @@ class Expansion:
             "truncated": self.truncated,
             "trace_truncated": self.trace_truncated,
             "generated": self.generated,
+            "end_reason": self.end_reason,
         }

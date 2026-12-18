@@ -18,7 +18,7 @@
     </svg>
     <div>
       <h1>Reprise</h1>
-      <p class="tagline">The recurrence rule engine that explains itself.</p>
+      <p class="tagline">Recurring schedules go wrong quietly. Reprise shows you why, date by date.</p>
     </div>
   </div>
   <p class="lane">Code Olympics Winter 2026 · Precision lane</p>
@@ -59,6 +59,23 @@
       </div>
     </form>
     <p class="error" id="error" role="alert" hidden></p>
+  </section>
+
+  <section class="sheet" aria-labelledby="why-heading">
+    <h2 id="why-heading">Why is this date in, or out?</h2>
+    <p class="summary">Pick the date you expected. Reprise names the exact rule part that kept or dropped it, including dates inside periods the rule skips.</p>
+    <form id="why-form" novalidate>
+      <label>
+        <span>Candidate date</span>
+        <input id="candidate" name="candidate" type="text" spellcheck="false"
+               value="2026-02-20T09:00" autocomplete="off">
+      </label>
+      <div class="actions">
+        <button type="submit" id="why-run">Ask Reprise</button>
+        <p class="hint">Uses the rule above.</p>
+      </div>
+    </form>
+    <p class="why-answer" id="why-answer" role="status"></p>
   </section>
 
   <section class="sheet" aria-labelledby="occ-heading">

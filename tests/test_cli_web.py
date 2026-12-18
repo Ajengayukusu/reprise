@@ -78,11 +78,18 @@ class WebPayload(unittest.TestCase):
                 with self.assertRaises(RepriseError):
                     expand_payload(payload)
 
-    def test_limit_is_clamped_not_fatal(self):
+    def test_limit_out_of_range_is_rejected_by_name(self):
+        for limit in (0, -5, 501, 999999):
+            with self.subTest(limit=limit):
+                with self.assertRaises(RepriseError) as caught:
+                    expand_payload({
+                        "dtstart": "20261219T090000", "rrule": "FREQ=DAILY",
+                        "limit": limit})
+                self.assertIn("limit", str(caught.exception))
         body = expand_payload({
             "dtstart": "20261219T090000", "rrule": "FREQ=DAILY",
-            "limit": 999999})
-        self.assertLessEqual(len(body["occurrences"]), 500)
+            "limit": 500})
+        self.assertEqual(len(body["occurrences"]), 500)
 
 
 if __name__ == "__main__":

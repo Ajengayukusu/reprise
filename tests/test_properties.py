@@ -84,7 +84,6 @@ class Properties(unittest.TestCase):
             self.assertEqual(starts, sorted(starts), rrule)
             self.assertEqual(len(starts), len(set(starts)), rrule)
             self.assertEqual(len(starts), 40, rrule)
-        self.assertTrue(rng.random() >= 0)  # seed fixed, suite deterministic
 
     def test_count_is_exact_without_exdate(self):
         for count in (1, 2, 17, 100):

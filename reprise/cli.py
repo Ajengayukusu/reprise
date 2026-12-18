@@ -9,7 +9,7 @@ import json
 import sys
 from pathlib import Path
 
-from .engine import conflicts, expand, next_after
+from .engine import conflicts, expand, explain_candidate, next_after
 from .errors import RepriseError
 from .parser import build_schedule, parse_datetime_value, parse_ics
 
@@ -46,7 +46,19 @@ def _build_parser() -> argparse.ArgumentParser:
     expand_cmd.add_argument("--explain", action="store_true",
                             help="also print the per-candidate trace")
     expand_cmd.add_argument("--json", action="store_true")
+    expand_cmd.add_argument("--trace-limit", type=int, default=500,
+                            help="trace entries to print with --explain")
+    expand_cmd.add_argument("--ics-out", metavar="FILE",
+                            help="also write occurrences as an .ics file")
     expand_cmd.set_defaults(handler=_cmd_expand)
+
+    why_cmd = sub.add_parser(
+        "why", help="why is this date kept or dropped")
+    _schedule_args(why_cmd)
+    why_cmd.add_argument("--date", required=True,
+                         help="candidate such as 2026-02-20T09:00")
+    why_cmd.add_argument("--json", action="store_true")
+    why_cmd.set_defaults(handler=_cmd_why)
 
     next_cmd = sub.add_parser("next", help="first occurrence after a moment")
     _schedule_args(next_cmd)
@@ -90,6 +102,10 @@ def _schedule_args(cmd) -> None:
 
 def _schedule_from(args):
     if getattr(args, "ics", None):
+        if args.dtstart or args.rrule or args.tz or args.exdate or args.rdate:
+            raise RepriseError(
+                "--ics cannot be combined with --dtstart, --rrule, --tz, "
+                "--exdate, or --rdate", part="arguments")
         text = sys.stdin.read() if args.ics == "-" else _read_file(args.ics)
         return parse_ics(text)
     if not args.dtstart or not args.rrule:
@@ -101,8 +117,16 @@ def _schedule_from(args):
                           exdate_texts=args.exdate, rdate_texts=args.rdate)
 
 
+MAX_ICS_BYTES = 1_000_000
+
+
 def _read_file(path: str) -> str:
     try:
+        size = Path(path).stat().st_size
+        if size > MAX_ICS_BYTES:
+            raise RepriseError(
+                f"{path} is {size} bytes, limit is {MAX_ICS_BYTES}",
+                part="ics")
         return Path(path).read_text(encoding="utf-8")
     except OSError as exc:
         raise RepriseError(f"cannot read {path}: {exc.strerror}",
@@ -114,7 +138,9 @@ def _read_file(path: str) -> str:
 def _cmd_expand(args) -> int:
     schedule = _schedule_from(args)
     result = expand(schedule, limit=args.limit,
-                    trace_limit=500 if args.explain else 0)
+                    trace_limit=args.trace_limit if args.explain else 0)
+    if args.ics_out:
+        _write_ics(args.ics_out, schedule, result)
     if args.json:
         payload = result.to_dict()
         payload["rule"] = schedule.rule.describe()
@@ -125,9 +151,12 @@ def _cmd_expand(args) -> int:
     for occurrence in result.occurrences:
         notes = f"  ({'; '.join(occurrence.notes)})" if occurrence.notes else ""
         print(f"{occurrence.start.isoformat()}  {occurrence.source}{notes}")
-    if result.truncated:
-        print(f"... truncated at --limit {args.limit}, more occurrences "
+    if result.end_reason == "limit":
+        print(f"... stopped at --limit {args.limit}, more occurrences "
               "exist", file=sys.stderr)
+    elif result.end_reason == "no_occurrence":
+        print("... no occurrence found: the pattern cannot occur, "
+              "stopped after a century with no instance", file=sys.stderr)
     if args.explain:
         print("\nTrace, why each candidate was accepted or rejected:")
         for entry in result.trace:
@@ -135,9 +164,52 @@ def _cmd_expand(args) -> int:
             print(f"  {mark}  {entry.candidate}  [{entry.reason}] "
                   f"{entry.detail}")
         if result.trace_truncated:
-            print("  ... trace truncated, raise the limit in the API",
+            print("  ... trace truncated, raise it with --trace-limit",
                   file=sys.stderr)
     return 0
+
+
+def _cmd_why(args) -> int:
+    schedule = _schedule_from(args)
+    candidate = parse_datetime_value(args.date, part="date")
+    if not hasattr(candidate, "hour"):
+        from datetime import datetime
+
+        candidate = datetime(candidate.year, candidate.month, candidate.day)
+    answer = explain_candidate(schedule, candidate)
+    if args.json:
+        print(json.dumps(answer, indent=2))
+    else:
+        mark = "keep" if answer["status"] == "accepted" else "drop"
+        print(f"{mark}  {answer['candidate']}  [{answer['reason']}] "
+              f"{answer['detail']}")
+    return 0
+
+
+def _write_ics(path: str, schedule, result) -> None:
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0",
+             "PRODID:-//Reprise//Occurrences//EN"]
+    for number, occurrence in enumerate(result.occurrences, start=1):
+        start = occurrence.start
+        if schedule.tzid:
+            stamp = f"DTSTART;TZID={schedule.tzid}:" \
+                + start.strftime("%Y%m%dT%H%M%S")
+        elif start.tzinfo is not None:
+            stamp = "DTSTART:" + start.strftime("%Y%m%dT%H%M%SZ")
+        elif schedule.is_date:
+            stamp = "DTSTART;VALUE=DATE:" + start.strftime("%Y%m%d")
+        else:
+            stamp = "DTSTART:" + start.strftime("%Y%m%dT%H%M%S")
+        lines += ["BEGIN:VEVENT", f"UID:reprise-{number}@reprise.local",
+                  stamp, f"SUMMARY:Reprise occurrence ({occurrence.source})",
+                  "END:VEVENT"]
+    lines.append("END:VCALENDAR")
+    try:
+        Path(path).write_text("\r\n".join(lines) + "\r\n",
+                              encoding="utf-8")
+    except OSError as exc:
+        raise RepriseError(f"cannot write {path}: {exc.strerror}",
+                           part="ics-out") from exc
 
 
 def _cmd_next(args) -> int:
@@ -174,8 +246,13 @@ def _cmd_check(args) -> int:
 
 
 def _cmd_conflicts(args) -> int:
-    first = parse_ics(_read_file(args.ics))
-    second = parse_ics(_read_file(args.ics2))
+    if args.ics == "-" and args.ics2 == "-":
+        raise RepriseError("only one of --ics and --ics2 can be stdin",
+                           part="arguments")
+    first = parse_ics(sys.stdin.read() if args.ics == "-"
+                      else _read_file(args.ics))
+    second = parse_ics(sys.stdin.read() if args.ics2 == "-"
+                       else _read_file(args.ics2))
     found = conflicts(first, second, duration_minutes=args.duration,
                       limit=args.limit)
     if args.json:
@@ -194,7 +271,12 @@ def _cmd_serve(args) -> int:
         raise RepriseError("port must be 1 to 65535", part="port")
     from .web import serve
 
-    serve(args.host, args.port)
+    try:
+        serve(args.host, args.port)
+    except OSError as exc:
+        raise RepriseError(
+            f"cannot serve on {args.host}:{args.port}: {exc.strerror or exc}",
+            part="serve") from exc
     return 0
 
 

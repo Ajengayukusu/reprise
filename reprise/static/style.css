@@ -120,3 +120,12 @@ footer { max-width: 1080px; margin: 0 auto; padding: 0 1.25rem 2.2rem; color: va
 }
 
 .trace-more { display: flex; gap: .8rem; align-items: center; margin: .8rem 0 0; }
+
+.why-answer {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.92rem;
+  margin: 0.8rem 0 0;
+  min-height: 1.2em;
+}
+.why-answer.accepted { color: #14532d; }
+.why-answer.rejected { color: #7f1d1d; }

@@ -157,6 +157,39 @@ document.getElementById("trace-more").addEventListener("click", () => {
   renderTrace();
 });
 
+const whyForm = document.getElementById("why-form");
+const whyAnswer = document.getElementById("why-answer");
+
+whyForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  whyAnswer.textContent = "Asking...";
+  try {
+    const response = await fetch("/api/why", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dtstart: field("dtstart"),
+        tzid: field("tzid"),
+        rrule: field("rrule"),
+        exdates: lines("exdates"),
+        rdates: lines("rdates"),
+        candidate: field("candidate"),
+      }),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.error || "The question was rejected.");
+    }
+    const mark = data.status === "accepted" ? "Kept" : "Dropped";
+    whyAnswer.textContent =
+      mark + ": " + data.candidate + " [" + data.reason + "] " + data.detail;
+    whyAnswer.className = "why-answer " + data.status;
+  } catch (err) {
+    whyAnswer.textContent = "Rejected: " + err.message;
+    whyAnswer.className = "why-answer rejected";
+  }
+});
+
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   run();

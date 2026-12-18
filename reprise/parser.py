@@ -28,14 +28,14 @@ KNOWN_PARTS = {
     "BYSETPOS", "BYHOUR", "BYMINUTE", "BYSECOND", "WKST",
 }
 
-_ICAL_DATE = re.compile(r"^(\d{4})(\d{2})(\d{2})$")
-_ICAL_DATETIME = re.compile(r"^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z)?$")
-_ISO_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_ICAL_DATE = re.compile(r"^([0-9]{4})([0-9]{2})([0-9]{2})$")
+_ICAL_DATETIME = re.compile(r"^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})(Z)?$")
+_ISO_DATE = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})$")
 _ISO_DATETIME = re.compile(
-    r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?"
-    r"(Z|[+-]\d{2}:?\d{2})?$"
+    r"^([0-9]{4})-([0-9]{2})-([0-9]{2})[T ]([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?"
+    r"(Z|[+-][0-9]{2}:?[0-9]{2})?$"
 )
-_BYDAY_TOKEN = re.compile(r"^([+-]?\d{1,2})?(MO|TU|WE|TH|FR|SA|SU)$")
+_BYDAY_TOKEN = re.compile(r"^([+-]?[0-9]{1,2})?(MO|TU|WE|TH|FR|SA|SU)$")
 
 
 def parse_rrule(text: str) -> Rule:
@@ -96,11 +96,17 @@ def parse_rrule(text: str) -> Rule:
         )
 
     interval = _positive_int(raw.get("INTERVAL"), "INTERVAL", MAX_INTERVAL, 1)
-    count = (
-        _positive_int(raw["COUNT"], "COUNT", MAX_COUNT, None)
-        if "COUNT" in raw
-        else None
-    )
+    count = None
+    if "COUNT" in raw:
+        if not re.fullmatch(r"[0-9]+", raw["COUNT"]):
+            raise ParseError("COUNT must be a whole number", part="COUNT")
+        if len(raw["COUNT"]) > 10:
+            raise LimitError(f"COUNT exceeds the limit {MAX_COUNT}",
+                             part="COUNT")
+        count = int(raw["COUNT"])
+        if count > MAX_COUNT:
+            raise LimitError(f"COUNT={count} exceeds the limit {MAX_COUNT}",
+                             part="COUNT")
     until = _parse_until(raw["UNTIL"]) if "UNTIL" in raw else None
 
     byday = _parse_byday(raw["BYDAY"]) if "BYDAY" in raw else ()
@@ -143,8 +149,10 @@ def parse_rrule(text: str) -> Rule:
 def _positive_int(value, part, maximum, default):
     if value is None:
         return default
-    if not re.fullmatch(r"\+?\d+", value):
+    if not re.fullmatch(r"\+?[0-9]+", value):
         raise ParseError(f"{part} must be a positive whole number", part=part)
+    if len(value.lstrip("+")) > 10:
+        raise LimitError(f"{part} exceeds the limit {maximum}", part=part)
     number = int(value)
     if number < 1:
         raise ParseError(f"{part} must be at least 1", part=part)
@@ -164,8 +172,11 @@ def _int_list(value, part, low, high, skip_zero=False):
         )
     numbers = []
     for token in tokens:
-        if not re.fullmatch(r"[+-]?\d+", token):
+        if not re.fullmatch(r"[+-]?[0-9]+", token):
             raise ParseError(f"{part} value {token!r} is not a whole number", part=part)
+        if len(token.lstrip("+-")) > 10:
+            raise ParseError(
+                f"{part} value is outside {low} to {high}", part=part)
         number = int(token)
         if skip_zero and number == 0:
             raise ParseError(f"{part} value 0 is not allowed", part=part)
@@ -174,9 +185,7 @@ def _int_list(value, part, low, high, skip_zero=False):
                 f"{part} value {number} is outside {low} to {high}", part=part
             )
         numbers.append(number)
-    if len(set(numbers)) != len(numbers):
-        raise ParseError(f"{part} repeats a value", part=part)
-    return tuple(sorted(numbers))
+    return tuple(sorted(set(numbers)))
 
 
 def _parse_byday(value: str) -> tuple[ByDay, ...]:
@@ -198,9 +207,7 @@ def _parse_byday(value: str) -> tuple[ByDay, ...]:
                 part="BYDAY",
             )
         items.append(ByDay(weekday=WEEKDAYS.index(match.group(2)), ordinal=ordinal))
-    if len(set(items)) != len(items):
-        raise ParseError("BYDAY repeats a value", part="BYDAY")
-    return tuple(items)
+    return tuple(dict.fromkeys(items))
 
 
 def _parse_until(value: str) -> date | datetime:
@@ -246,7 +253,7 @@ def parse_datetime_value(value: str, part: str = "DTSTART"):
             sign = 1 if offset[0] == "+" else -1
             digits = offset[1:].replace(":", "")
             hours, minutes = int(digits[:2]), int(digits[2:])
-            if hours > 14 or minutes > 59:
+            if minutes > 59 or hours > 14 or (hours == 14 and minutes) or (sign < 0 and hours > 12):
                 raise ParseError(f"UTC offset {offset} is not real", part=part)
             from datetime import timedelta, timezone as tz
 
@@ -322,11 +329,19 @@ def build_schedule(
     if tzid:
         validate_zone(tzid)
     _validate_until(rule, dtstart, is_date, tzid)
+    if dtstart.tzinfo is not None:
+        # An offset DTSTART is an instant. The recurrence is generated in
+        # UTC, so normalise the wall clock to UTC instead of relabelling
+        # the local wall time as UTC, which would shift every instance.
+        dtstart = dtstart.astimezone(timezone.utc)
+    aware_start = tzid is not None or dtstart.tzinfo is not None
     exdates = tuple(
-        _coerce_moment(text, "EXDATE", is_date, tzid) for text in exdate_texts
+        _coerce_moment(item, "EXDATE", is_date, tzid, aware_start)
+        for item in exdate_texts
     )
     rdates = tuple(
-        _coerce_moment(text, "RDATE", is_date, tzid) for text in rdate_texts
+        _coerce_moment(item, "RDATE", is_date, tzid, aware_start)
+        for item in rdate_texts
     )
     return Schedule(
         dtstart=dtstart,
@@ -347,8 +362,6 @@ def _validate_until(rule: Rule, dtstart: datetime, is_date: bool, tzid) -> None:
             raise ParseError(
                 "UNTIL must be a DATE when DTSTART is a DATE", part="UNTIL"
             )
-        if until < dtstart.date():
-            raise ParseError("UNTIL is before DTSTART", part="UNTIL")
         return
     if not isinstance(until, datetime):
         raise ParseError(
@@ -369,32 +382,63 @@ def _validate_until(rule: Rule, dtstart: datetime, is_date: bool, tzid) -> None:
             "UNTIL must be floating local time when DTSTART is floating",
             part="UNTIL",
         )
-    start_moment = dtstart
-    if tzid:
-        start_moment = dtstart.replace(tzinfo=validate_zone(tzid))
-    if until < start_moment:
-        raise ParseError("UNTIL is before DTSTART", part="UNTIL")
 
 
-def _coerce_moment(text: str, part: str, is_date: bool, tzid) -> datetime:
+
+def _coerce_moment(item, part: str, is_date: bool, tzid,
+                   aware_start: bool = False) -> datetime:
+    """One EXDATE or RDATE value, optionally carrying its own TZID.
+
+    Items are plain text, or a (text, tzid) pair from an iCalendar line
+    such as EXDATE;TZID=America/New_York:... The TZID is honoured: the
+    value becomes the instant it names, never the schedule wall time.
+    """
+    text, own_tzid = item if isinstance(item, tuple) else (item, None)
     value = parse_datetime_value(text, part=part)
     if is_date:
+        if own_tzid:
+            raise ParseError(
+                f"{part} cannot carry TZID with a DATE DTSTART", part=part)
         if isinstance(value, datetime):
             raise ParseError(f"{part} must be a DATE to match DTSTART", part=part)
         return datetime(value.year, value.month, value.day)
     if not isinstance(value, datetime):
         raise ParseError(f"{part} must be a DATE-TIME to match DTSTART", part=part)
+    if own_tzid:
+        if not aware_start:
+            raise ParseError(
+                f"{part} carries TZID but DTSTART is floating, the types "
+                "must match", part=part)
+        if value.tzinfo is not None:
+            raise ParseError(
+                f"{part} cannot carry both TZID and a UTC offset", part=part)
+        zone = validate_zone(own_tzid)
+        # Explicit local time: fold=0 reads a gap time with the offset
+        # from before the gap and an ambiguous time as its first
+        # occurrence, the same policy the engine states in the README.
+        return value.replace(tzinfo=zone, fold=0)
+    if value.tzinfo is not None and not aware_start:
+        raise ParseError(
+            f"{part} is in UTC but DTSTART is floating, the types must "
+            "match", part=part)
+    if value.tzinfo is None and aware_start and not tzid:
+        raise ParseError(
+            f"{part} is floating but DTSTART is in UTC, the types must "
+            "match", part=part)
     # An aware EXDATE or RDATE in UTC is valid next to a TZID start and
-    # matches by instant in the engine. A floating value is read as wall
-    # time in the schedule zone.
+    # matches by instant in the engine. A floating value next to a TZID
+    # start is read as wall time in the schedule zone.
     return value
 
 
 def parse_ics(text: str) -> Schedule:
     """Parse one VEVENT with DTSTART, one RRULE, and EXDATE or RDATE lines.
 
-    Other properties such as SUMMARY are ignored. More than one VEVENT or
-    more than one RRULE is rejected by name instead of being merged quietly.
+    Descriptive properties such as SUMMARY are ignored. Anything that
+    would change the recurrence set but is outside the declared subset
+    (a second VEVENT or RRULE, a cancelled event, RECURRENCE-ID, an
+    unknown parameter on a recurrence property) is rejected by name
+    instead of being merged or dropped quietly.
     """
     if not isinstance(text, str) or not text.strip():
         raise ParseError("iCalendar input is empty", part="ICS")
@@ -404,9 +448,10 @@ def parse_ics(text: str) -> Schedule:
             f"{MAX_ICS_CHARS}",
             part="ICS",
         )
-    lines = _unfold(text)
+    lines = _unfold(text.lstrip("\ufeff"))
     events = []
     current = None
+    nested = 0  # sub-components such as VALARM inside the VEVENT
     for line in lines:
         upper = line.upper()
         if upper == "BEGIN:VEVENT":
@@ -414,12 +459,22 @@ def parse_ics(text: str) -> Schedule:
                 raise ParseError("nested VEVENT is not valid", part="ICS")
             current = []
         elif upper == "END:VEVENT":
-            if current is None:
+            if current is None or nested:
                 raise ParseError("END:VEVENT without BEGIN:VEVENT", part="ICS")
             events.append(current)
             current = None
+        elif current is not None and upper.startswith("BEGIN:"):
+            nested += 1
+        elif current is not None and upper.startswith("END:"):
+            if not nested:
+                raise ParseError(
+                    f"{upper} closes nothing inside the VEVENT", part="ICS")
+            nested -= 1
         elif current is not None:
-            current.append(line)
+            if not nested:
+                current.append(line)
+        else:
+            _check_outside_event(line)
     if current is not None:
         raise ParseError("VEVENT is not closed with END:VEVENT", part="ICS")
     if not events:
@@ -433,13 +488,14 @@ def parse_ics(text: str) -> Schedule:
     dtstart = None
     tzid = None
     rrule = None
-    exdates: list[str] = []
-    rdates: list[str] = []
+    exdates: list = []
+    rdates: list = []
     for line in events[0]:
         name, params, value = _split_property(line)
         if name == "DTSTART":
             if dtstart is not None:
                 raise ParseError("duplicate DTSTART", part="DTSTART")
+            _check_params(params, ("TZID", "VALUE"), "DTSTART")
             dtstart = value
             tzid = params.get("TZID")
             _check_value_param(params, value, "DTSTART")
@@ -449,11 +505,28 @@ def parse_ics(text: str) -> Schedule:
                     "multiple RRULE lines are outside the declared subset",
                     part="RRULE",
                 )
+            _check_params(params, (), "RRULE")
             rrule = value
         elif name in ("EXDATE", "RDATE"):
+            _check_params(params, ("TZID", "VALUE"), name)
             _check_value_param(params, value, name)
+            items = [item.strip() for item in value.split(",")]
+            if not value or any(not item for item in items):
+                raise ParseError(
+                    f"{name} has an empty value in its list", part=name)
             target = exdates if name == "EXDATE" else rdates
-            target.extend(item.strip() for item in value.split(",") if item.strip())
+            target.extend((item, params.get("TZID")) for item in items)
+        elif name == "STATUS" and value.upper() == "CANCELLED":
+            raise UnsupportedError(
+                "this VEVENT is STATUS:CANCELLED, a cancelled event has "
+                "no occurrences to expand", part="STATUS")
+        elif name == "EXRULE":
+            raise UnsupportedError(
+                "EXRULE is outside the declared subset", part="EXRULE")
+        elif name == "RECURRENCE-ID":
+            raise UnsupportedError(
+                "RECURRENCE-ID overrides are outside the declared subset",
+                part="RECURRENCE-ID")
         # SUMMARY, UID, DTSTAMP and friends do not change the recurrence set.
     if dtstart is None:
         raise ParseError("VEVENT has no DTSTART", part="DTSTART")
@@ -461,6 +534,33 @@ def parse_ics(text: str) -> Schedule:
         raise ParseError("VEVENT has no RRULE", part="RRULE")
     return build_schedule(dtstart, rrule, tzid=tzid,
                           exdate_texts=exdates, rdate_texts=rdates)
+
+
+_CALENDAR_PROPS = {"VERSION", "PRODID", "CALSCALE", "METHOD", "X-WR-CALNAME",
+                   "X-WR-TIMEZONE"}
+
+
+def _check_outside_event(line: str) -> None:
+    """Lines outside the VEVENT must be calendar structure, not garbage."""
+    upper = line.upper()
+    if upper in ("BEGIN:VCALENDAR", "END:VCALENDAR"):
+        return
+    if upper.startswith(("BEGIN:", "END:")):
+        return  # VTIMEZONE and friends: read by name, not needed here
+    name = line.partition(":")[0].partition(";")[0].strip().upper()
+    if ":" in line and (name in _CALENDAR_PROPS or name.startswith("X-")):
+        return
+    raise ParseError(
+        f"line outside the VEVENT is not calendar structure: {line!r}",
+        part="ICS")
+
+
+def _check_params(params: dict, allowed, part: str) -> None:
+    for key in params:
+        if key not in allowed:
+            raise UnsupportedError(
+                f"parameter {key} on {part} is outside the declared subset",
+                part=part)
 
 
 def _unfold(text: str) -> list[str]:
@@ -484,7 +584,10 @@ def _split_property(line: str):
         if "=" not in piece:
             raise ParseError(f"parameter {piece!r} has no '='", part=name)
         key, _, param_value = piece.partition("=")
-        params[key.strip().upper()] = param_value.strip().strip('"')
+        key = key.strip().upper()
+        if key in params:
+            raise ParseError(f"duplicate parameter {key}", part=name)
+        params[key] = param_value.strip().strip('"')
     return name, params, value.strip()
 
 
