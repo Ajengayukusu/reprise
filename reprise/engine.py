@@ -56,6 +56,10 @@ def expand(
         else:
             result.trace_truncated = True
 
+    times = _times(schedule)
+    no_progress_limit = {"YEARLY": 402, "MONTHLY": 1200,
+                         "WEEKLY": 5200, "DAILY": 36525}[rule.freq]
+    periods_without_progress = 0
     generated: list[Occurrence] = []
     generated_keys: set = set()
     count_target = rule.count
@@ -69,10 +73,10 @@ def expand(
         if periods > MAX_PERIODS:
             result.truncated = True
             break
+        before_period = len(generated)
         survivors: list[datetime] = []
         for day in period_dates:
             reason = _date_rejection(schedule, day)
-            times = _times(schedule)
             if reason is not None:
                 code, detail = reason
                 for hour, minute, second in times:
@@ -149,9 +153,20 @@ def expand(
                                            explicit=True)
             if _comparable(first_moment) > until_moment and last >= start_wall:
                 stop = True
+        if len(generated) == before_period:
+            periods_without_progress += 1
+            if periods_without_progress > no_progress_limit:
+                # A century (four for YEARLY) with no instance means the
+                # pattern cannot occur in the Gregorian calendar cycle.
+                # Stop and say so instead of scanning to year 9999.
+                result.truncated = True
+                break
+        else:
+            periods_without_progress = 0
+    if not stop and not result.truncated:
+        result.truncated = True
 
-    _anchor_dtstart(schedule, zone, generated, generated_keys, result, trace,
-                    limit)
+    _note_dtstart(schedule, generated_keys, trace)
     _apply_exdates_and_rdates(schedule, zone, generated, result, trace)
 
     generated.sort(key=lambda item: _comparable(item.start))
@@ -394,30 +409,20 @@ def _key(moment: datetime):
 
 # DTSTART anchor, EXDATE, RDATE ---------------------------------------------
 
-def _anchor_dtstart(schedule, zone, generated, generated_keys, result,
-                    trace, limit):
-    """DTSTART is always the first instance and counts toward COUNT."""
+def _note_dtstart(schedule, generated_keys, trace):
+    """DTSTART joins the set only when it matches the rule pattern.
+
+    RFC 5545 section 3.8.5.2 leaves a non-matching DTSTART undefined, and
+    its worked examples start at the first matching date, so Reprise does
+    the same and says so in the trace instead of inventing an instance.
+    """
     wall = schedule.dtstart.replace(tzinfo=None)
-    moment, notes, _ = _localize(wall, schedule, zone, explicit=True)
-    if _key(moment) in generated_keys:
-        return
-    count = schedule.rule.count
-    if count is not None and len(generated) >= count:
-        # The rule filled COUNT with later dates only because DTSTART did
-        # not match the pattern. DTSTART still counts first, so the last
-        # generated instance falls off.
-        dropped = generated.pop()
-        generated_keys.discard(_key(dropped.start))
-        trace(dropped.start.replace(tzinfo=None), "rejected", "COUNT",
-              "DTSTART counts as the first instance, so this one is "
-              "beyond COUNT")
-        result.generated -= 1
-    generated.insert(0, Occurrence(moment, "DTSTART", notes))
-    generated_keys.add(_key(moment))
-    result.generated += 1
-    trace(wall, "accepted", "DTSTART",
-          "DTSTART is always the first instance, even when it does not "
-          "match the rule pattern")
+    zone = ZoneInfo(schedule.tzid) if schedule.tzid else None
+    moment, _, _ = _localize(wall, schedule, zone, explicit=True)
+    if _key(moment) not in generated_keys:
+        trace(wall, "rejected", "DTSTART_NOT_MATCHING",
+              "DTSTART does not match the rule pattern, so the set starts "
+              "at the first matching date, as in the RFC 5545 examples")
 
 
 def _apply_exdates_and_rdates(schedule, zone, generated, result, trace):

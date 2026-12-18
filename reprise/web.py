@@ -45,7 +45,7 @@ EXAMPLES = [
     },
     {
         "name": "Friday the 13th",
-        "dtstart": "2026-02-13T12:00",
+        "dtstart": "2026-01-01T12:00",
         "tzid": "",
         "rrule": "FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13;COUNT=4",
     },
