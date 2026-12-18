@@ -25,6 +25,12 @@ package or a system zoneinfo database.
 
 ![The Reprise web timeline, expanding the last Friday rule](docs/timeline.png)
 
+**Try it in your browser:** [live playground](https://ajengayukusu.github.io/reprise/),
+no install and no server. It runs a declared subset of the engine in
+JavaScript (YEARLY to HOURLY), proven against the Python engine by a
+146 case differential battery in `tests/test_playground.py`; anything
+outside the subset is rejected by name there and covered by the CLI here.
+
 **Watch it run:** [59 second demo video](docs/demo.mp4), real CLI output
 and the real web timeline, nothing mocked.
 
@@ -162,7 +168,7 @@ never silently:
 
 ## Edge cases, named and tested
 
-The suite is 169 tests. It covers, by name:
+The suite is 172 tests. It covers, by name:
 
 - RFC 5545 worked examples, including daily until, every other week,
   weekly Tuesday and Thursday, and monthly first Friday.
