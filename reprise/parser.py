@@ -110,6 +110,13 @@ def parse_rrule(text: str) -> Rule:
             part="BYDAY",
         )
 
+    if "BYSETPOS" in raw and not any(
+        name in raw for name in
+        ("BYMONTH", "BYMONTHDAY", "BYDAY", "BYHOUR", "BYMINUTE", "BYSECOND")
+    ):
+        raise ParseError(
+            "BYSETPOS must be used with another BYxxx part "
+            "(RFC 5545 section 3.3.10)", part="BYSETPOS")
     wkst = 0
     if "WKST" in raw:
         token = raw["WKST"].upper()
@@ -348,6 +355,9 @@ def _validate_until(rule: Rule, dtstart: datetime, is_date: bool, tzid) -> None:
             "UNTIL must be a DATE-TIME when DTSTART is a DATE-TIME",
             part="UNTIL",
         )
+    if until.tzinfo is not None and until.utcoffset() != timezone.utc.utcoffset(None):
+        raise ParseError(
+            "UNTIL with an offset must be UTC, ending in Z", part="UNTIL")
     aware_start = tzid is not None or dtstart.tzinfo is not None
     if aware_start and until.tzinfo is None:
         raise ParseError(
@@ -374,12 +384,9 @@ def _coerce_moment(text: str, part: str, is_date: bool, tzid) -> datetime:
         return datetime(value.year, value.month, value.day)
     if not isinstance(value, datetime):
         raise ParseError(f"{part} must be a DATE-TIME to match DTSTART", part=part)
-    if tzid and value.tzinfo is not None:
-        raise ParseError(
-            f"{part} cannot carry a UTC offset when TZID is used, give the "
-            "local wall time",
-            part=part,
-        )
+    # An aware EXDATE or RDATE in UTC is valid next to a TZID start and
+    # matches by instant in the engine. A floating value is read as wall
+    # time in the schedule zone.
     return value
 
 

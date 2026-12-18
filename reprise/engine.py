@@ -32,8 +32,14 @@ def expand(
     schedule: Schedule,
     limit: int = 100,
     trace_limit: int = 500,
+    after: datetime | None = None,
 ) -> Expansion:
-    """Expand a schedule, returning occurrences plus the decision trace."""
+    """Expand a schedule, returning occurrences plus the decision trace.
+
+    With after set, only occurrences strictly after that moment are
+    returned, while COUNT still counts from DTSTART. That keeps
+    next_after honest for a moment decades into an open ended series.
+    """
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ParseError("limit must be a positive whole number", part="limit")
     if limit > MAX_LIMIT:
@@ -62,6 +68,9 @@ def expand(
     periods_without_progress = 0
     generated: list[Occurrence] = []
     generated_keys: set = set()
+    # Overfetch by the number of exclusions so EXDATE cannot starve the
+    # caller of the limit they asked for.
+    effective_limit = limit + len(schedule.exdates)
     count_target = rule.count
     periods = 0
     stop = False
@@ -73,7 +82,7 @@ def expand(
         if periods > MAX_PERIODS:
             result.truncated = True
             break
-        before_period = len(generated)
+        before_period = result.generated
         survivors: list[datetime] = []
         for day in period_dates:
             reason = _date_rejection(schedule, day)
@@ -111,7 +120,7 @@ def expand(
                       "later than UNTIL, which is inclusive")
                 stop = True
                 continue
-            if count_target is not None and len(generated) >= count_target:
+            if count_target is not None and result.generated >= count_target:
                 trace(candidate, "rejected", "COUNT",
                       f"COUNT={count_target} instances already generated")
                 stop = True
@@ -123,25 +132,21 @@ def expand(
                 continue
             generated_keys.add(key)
             source = "DTSTART+RRULE" if candidate == start_wall else "RRULE"
-            generated.append(Occurrence(moment, source, notes))
+            if after is None or _comparable(moment) > _comparable(after):
+                generated.append(Occurrence(moment, source, notes))
             result.generated += 1
             trace(candidate, "accepted", "RRULE",
                   "matches every rule part" +
                   (f"; {'; '.join(notes)}" if notes else ""))
-            if count_target is not None and len(generated) >= count_target:
+            if count_target is not None and result.generated >= count_target:
                 stop = True
                 break
-            if len(generated) >= limit and count_target is None \
-                    and until_moment is None:
-                # Open ended rule: the caller asked for this many.
-                result.truncated = True
-                stop = True
-                break
-            if len(generated) >= limit and (
-                count_target is not None and len(generated) < count_target
-                or until_moment is not None
-            ):
-                result.truncated = True
+            if len(generated) >= effective_limit:
+                # The caller asked for this many returned occurrences.
+                # More may exist unless COUNT or UNTIL already ended it,
+                # which the branches above and the period check settle.
+                if count_target is None or result.generated < count_target:
+                    result.truncated = True
                 stop = True
                 break
         # A period entirely past UNTIL ends the walk even if every date in
@@ -153,7 +158,7 @@ def expand(
                                            explicit=True)
             if _comparable(first_moment) > until_moment and last >= start_wall:
                 stop = True
-        if len(generated) == before_period:
+        if result.generated == before_period:
             periods_without_progress += 1
             if periods_without_progress > no_progress_limit:
                 # A century (four for YEARLY) with no instance means the
@@ -166,14 +171,16 @@ def expand(
     if not stop and not result.truncated:
         result.truncated = True
 
-    _note_dtstart(schedule, generated_keys, trace)
-    _apply_exdates_and_rdates(schedule, zone, generated, result, trace)
+    _note_dtstart(schedule, generated_keys, trace, after)
+    _apply_exdates_and_rdates(schedule, zone, generated, result, trace,
+                              after)
 
     generated.sort(key=lambda item: _comparable(item.start))
     if len(generated) > limit:
         generated = generated[:limit]
         result.truncated = True
     result.occurrences = generated
+    result.trace.sort(key=lambda entry: entry.candidate)
     return result
 
 
@@ -189,13 +196,8 @@ def next_after(schedule: Schedule, after: datetime) -> Occurrence | None:
             "the comparison moment must be floating for this schedule",
             part="after",
         )
-    # Scan without a trace. The period cap inside expand bounds the work,
-    # and a COUNT or UNTIL rule simply runs out.
-    expansion = expand(schedule, limit=MAX_LIMIT, trace_limit=0)
-    for occurrence in expansion.occurrences:
-        if _comparable(occurrence.start) > _comparable(after):
-            return occurrence
-    return None
+    expansion = expand(schedule, limit=1, trace_limit=0, after=after)
+    return expansion.occurrences[0] if expansion.occurrences else None
 
 
 def conflicts(
@@ -409,7 +411,7 @@ def _key(moment: datetime):
 
 # DTSTART anchor, EXDATE, RDATE ---------------------------------------------
 
-def _note_dtstart(schedule, generated_keys, trace):
+def _note_dtstart(schedule, generated_keys, trace, after=None):
     """DTSTART joins the set only when it matches the rule pattern.
 
     RFC 5545 section 3.8.5.2 leaves a non-matching DTSTART undefined, and
@@ -419,13 +421,15 @@ def _note_dtstart(schedule, generated_keys, trace):
     wall = schedule.dtstart.replace(tzinfo=None)
     zone = ZoneInfo(schedule.tzid) if schedule.tzid else None
     moment, _, _ = _localize(wall, schedule, zone, explicit=True)
+    if after is not None and _comparable(moment) <= _comparable(after):
+        return
     if _key(moment) not in generated_keys:
         trace(wall, "rejected", "DTSTART_NOT_MATCHING",
               "DTSTART does not match the rule pattern, so the set starts "
               "at the first matching date, as in the RFC 5545 examples")
 
 
-def _apply_exdates_and_rdates(schedule, zone, generated, result, trace):
+def _apply_exdates_and_rdates(schedule, zone, generated, result, trace, after=None):
     excluded = set()
     for value in schedule.exdates:
         moment, _, _ = _localize(value.replace(tzinfo=None), schedule, zone,
@@ -457,6 +461,7 @@ def _apply_exdates_and_rdates(schedule, zone, generated, result, trace):
                   "RDATE duplicates an existing occurrence, kept once")
             continue
         existing.add(_key(moment))
-        generated.append(Occurrence(moment, "RDATE", notes))
+        if after is None or _comparable(moment) > _comparable(after):
+            generated.append(Occurrence(moment, "RDATE", notes))
         trace(value.replace(tzinfo=None), "accepted", "RDATE",
               "added by RDATE")

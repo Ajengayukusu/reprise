@@ -11,6 +11,8 @@ guess.
 
 Python standard library only. No install step, no accounts, no keys.
 
+![The Reprise web timeline, expanding the last Friday rule](docs/timeline.png)
+
 ## Run it in one minute
 
 Run the test suite, the Precision proof:

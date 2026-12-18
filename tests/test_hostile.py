@@ -202,3 +202,41 @@ class ParserFuzzer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewRegressions(unittest.TestCase):
+    def test_bysetpos_needs_another_by_part(self):
+        with self.assertRaises(RepriseError) as caught:
+            parse_rrule("FREQ=MONTHLY;BYSETPOS=-1")
+        self.assertIn("BYSETPOS", str(caught.exception))
+
+    def test_until_offset_must_be_utc(self):
+        with self.assertRaises(RepriseError) as caught:
+            build_schedule(
+                "20261219T090000", "FREQ=DAILY;UNTIL=20261231T090000+07:00",
+                tzid="Asia/Jakarta")
+        self.assertIn("UNTIL", str(caught.exception))
+
+    def test_exdate_in_utc_matches_zoned_occurrence(self):
+        schedule = build_schedule(
+            "20261219T090000", "FREQ=DAILY;COUNT=3", tzid="Asia/Jakarta",
+            exdate_texts=["20261220T020000Z"])
+        days = [item.start.day for item in expand(schedule).occurrences]
+        self.assertEqual(days, [19, 21])
+
+    def test_next_after_decades_into_open_series(self):
+        from datetime import datetime
+
+        from reprise import next_after
+
+        schedule = build_schedule("20261219T090000", "FREQ=DAILY")
+        found = next_after(schedule, datetime(2060, 1, 1))
+        self.assertEqual(found.start, datetime(2060, 1, 1, 9, 0))
+
+    def test_limit_not_starved_by_exdate(self):
+        schedule = build_schedule(
+            "20261219T090000", "FREQ=DAILY;COUNT=6",
+            exdate_texts=["20261219T090000", "20261220T090000"])
+        days = [item.start.day
+                for item in expand(schedule, limit=2).occurrences]
+        self.assertEqual(days, [21, 22])

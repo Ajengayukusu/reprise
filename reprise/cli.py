@@ -190,6 +190,8 @@ def _cmd_conflicts(args) -> int:
 
 
 def _cmd_serve(args) -> int:
+    if not 1 <= args.port <= 65535:
+        raise RepriseError("port must be 1 to 65535", part="port")
     from .web import serve
 
     serve(args.host, args.port)
