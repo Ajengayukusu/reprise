@@ -50,7 +50,7 @@ parameters are ignored and named, overlong values fall back to the
 page defaults, and a value that is simply not a valid rule is
 restored as typed and rejected by name, exactly as if typed.
 
-**Watch it run:** [59 second demo video](docs/demo.mp4), real CLI output
+**Watch it run:** [55 second demo video](docs/demo.mp4), real CLI output
 and the real web timeline, nothing mocked.
 
 ## Run it in one minute
