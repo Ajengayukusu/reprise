@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .engine import conflicts, expand, explain_candidate, next_after
 from .errors import RepriseError
+from .ics import schedule_to_ics
 from .parser import build_schedule, parse_datetime_value, parse_ics
 
 EXAMPLE = (
@@ -50,6 +51,10 @@ def _build_parser() -> argparse.ArgumentParser:
                             help="trace entries to print with --explain")
     expand_cmd.add_argument("--ics-out", metavar="FILE",
                             help="also write occurrences as an .ics file")
+    expand_cmd.add_argument(
+        "--ics-rule-out", metavar="FILE",
+        help="also write the schedule itself (DTSTART, RRULE, EXDATE, "
+             "RDATE) as a canonical .ics file that reads back exactly")
     expand_cmd.set_defaults(handler=_cmd_expand)
 
     why_cmd = sub.add_parser(
@@ -141,6 +146,9 @@ def _cmd_expand(args) -> int:
                     trace_limit=args.trace_limit if args.explain else 0)
     if args.ics_out:
         _write_ics(args.ics_out, schedule, result)
+    if args.ics_rule_out:
+        _write_text(args.ics_rule_out, schedule_to_ics(schedule),
+                    part="ics-rule-out")
     if args.json:
         payload = result.to_dict()
         payload["rule"] = schedule.rule.describe()
@@ -205,12 +213,15 @@ def _write_ics(path: str, schedule, result) -> None:
                   stamp, f"SUMMARY:Reprise occurrence ({occurrence.source})",
                   "END:VEVENT"]
     lines.append("END:VCALENDAR")
+    _write_text(path, "\r\n".join(lines) + "\r\n", part="ics-out")
+
+
+def _write_text(path: str, text: str, part: str) -> None:
     try:
-        Path(path).write_text("\r\n".join(lines) + "\r\n",
-                              encoding="utf-8")
+        Path(path).write_text(text, encoding="utf-8")
     except OSError as exc:
         raise RepriseError(f"cannot write {path}: {exc.strerror}",
-                           part="ics-out") from exc
+                           part=part) from exc
 
 
 def _cmd_next(args) -> int:

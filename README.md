@@ -85,6 +85,7 @@ python3 -m reprise conflicts --ics examples/weekly-sync.ics \
   --ics2 examples/focus-block.ics --duration 60
 python3 -m reprise check --dtstart 20261219T090000 --rrule 'FREQ=DAILY;COUNT=3'
 python3 -m reprise expand --ics examples/weekly-sync.ics --ics-out occurrences.ics
+python3 -m reprise expand --ics examples/weekly-sync.ics --ics-rule-out rule.ics
 ```
 
 Exit code 0 means success. Exit code 2 means the input was rejected, with
@@ -127,7 +128,18 @@ the offending part named on stderr, for example
   compare rule B ride in the URL fragment, restored on open, with
   hostile fragments ignored by name or rejected by name, never a
   crash and never a silent swap to a different case.
-- Exports occurrences to a plain `.ics` file (`--ics-out`) or JSON.
+- Exports occurrences to a plain `.ics` file (`--ics-out`) or JSON, and
+  exports the schedule itself (`--ics-rule-out`) as canonical
+  iCalendar text: one `VEVENT` with `DTSTART`, `RRULE`, `EXDATE`,
+  and `RDATE`. Reading that file back and exporting again yields
+  byte for byte the same text, and the occurrences are preserved
+  exactly, proven across every frequency, the `BY` parts, time
+  zones, and daylight saving edges in `tests/test_roundtrip.py`.
+  An `EXDATE` or `RDATE` is spelled in the schedule zone when that
+  wall time names the exact instant, and in UTC when it cannot,
+  the second occurrence of a fall back overlap. An explicit time
+  inside a spring forward gap canonicalises to the real local time
+  of the instant it was read as; the instant never moves.
 - Finds the next occurrence after a moment, and overlaps between two
   schedules.
 - Serves a small web timeline with real cases (payday, shift rotation,
@@ -210,7 +222,7 @@ never silently:
 
 ## Edge cases, named and tested
 
-The suite is 201 tests. It covers, by name:
+The suite is 212 tests. It covers, by name:
 
 - RFC 5545 worked examples, including daily until, every other week,
   weekly Tuesday and Thursday, and monthly first Friday.
@@ -238,8 +250,20 @@ The suite is 201 tests. It covers, by name:
   `RDATE` deduplication, exclusions winning over additions.
 - Empty, malformed, huge, and ambiguous input, unknown time zones,
   duplicate rule parts, out of range values, and type mismatched `UNTIL`.
-- A parser fuzzer over random and mutated rules: clean named errors only,
-  never a crash.
+- ICS round trips: export the schedule, read it back, export again,
+  byte for byte identical, occurrences identical, across every
+  frequency, every `BY` part, `EXDATE` and `RDATE`, floating, UTC,
+  `DATE`, and zoned starts, spring forward gaps, fall back overlaps
+  including the second occurrence, half hour and skipped day zones,
+  and a pattern that cannot occur (`tests/test_roundtrip.py`).
+- A seeded fuzz battery: 500 random valid rules across every
+  frequency and seven zone choices, checking occurrences sorted
+  and unique, `COUNT` and `UNTIL` honoured, the why verdict
+  agreeing with expansion membership, and the ICS round trip
+  preserving bytes and occurrences, plus 700 mutated and garbage
+  inputs that must fail with a named error or not at all, never a
+  crash (`tests/test_fuzz_invariants.py`). The seed is fixed, so a
+  failure reproduces exactly.
 - Property tests against an independent day stepping oracle that shares no
   code with the engine.
 - CLI exit codes and JSON shape, web payload type checks, HTTP surface
@@ -277,11 +301,14 @@ kept, and parser guards removed (COUNT with UNTIL, BYSECOND=60,
 INTERVAL=0, BYWEEKNO outside YEARLY, ordinal BYDAY with DAILY,
 duplicate rule parts). A mutation is killed when the suite fails.
 
-Measured 18 December 2026 on this machine: **30 of 30 mutations
-killed, 0 survived**, against a baseline of 194 Python tests per
+Measured 19 December 2026 on this machine: **30 of 30 mutations
+killed, 0 survived**, against a baseline of 202 Python tests per
 mutation. The two JavaScript test modules are excluded per
 mutation because they test the playground port, which these Python
-mutations do not touch. The first run killed 29 of 30: removing
+mutations do not touch, and the seeded fuzz battery is excluded
+because running its 500 random schedules 31 times would multiply
+the runtime without pinning a behaviour the deterministic modules
+do not already pin. The first run killed 29 of 30: removing
 the duplicate guard survived, because no test generated the same
 instant twice. That hole is now pinned by
 `test_same_instant_from_two_easter_years_kept_once`, where
@@ -330,6 +357,8 @@ never by building 31 million candidates.
 | Playground port matches this engine | `tests/test_playground.py`, 186 cases |
 | Two-rule compare | playground section 6, `tests/test_playground.py` |
 | Shareable link opens the exact case | Copy shareable link button, `tests/test_share_link.py` |
+| ICS export reads back byte for byte | `--ics-rule-out`, `tests/test_roundtrip.py` |
+| Random rules hold every invariant | `tests/test_fuzz_invariants.py`, seeded, 500 schedules |
 | Suite notices a wrong engine | `python3 tools/mutation_check.py`, 30 of 30 killed |
 | Heaviest patterns stay fast | `python3 tools/benchmark.py --markdown`, table above |
 | DST gap ignored, not counted | `tests/test_dst.py`, and the March 2026 command above |
@@ -354,6 +383,7 @@ explains, `cli.py` and `web.py` are thin shells over the same core.
 ```text
 reprise/
   parser.py    strict RRULE, date-time, and iCalendar parsing
+  ics.py       canonical iCalendar export of one schedule
   engine.py    expansion, decision trace, next, conflicts
   model.py     Rule, Schedule, Occurrence, TraceEntry
   errors.py    named input errors
@@ -362,7 +392,8 @@ reprise/
   static/      timeline page, no external assets
 tests/         RFC examples, DST, hostile input, properties, CLI, web,
                week numbers, Easter, playground differential battery,
-               shareable link round trips and hostile fragments
+               shareable link round trips and hostile fragments,
+               ICS export round trips, seeded fuzz invariants
 tools/         mutation_check.py, benchmark.py (see Proof, measured)
 examples/      sample .ics files for the commands above
 ```

@@ -18,7 +18,11 @@ operator in the code. The playground differential battery
 (tests/test_playground.py) and the share link checks
 (tests/test_share_link.py) are not run per mutation, because they
 test the JavaScript port, which these Python mutations do not
-touch. Every other test module runs in full per mutation.
+touch. The seeded fuzz battery (tests/test_fuzz_invariants.py) is
+not run per mutation either: its 500 random schedules prove
+invariants, and running them 31 times would multiply the runtime
+without pinning a behaviour the deterministic modules do not
+already pin. Every other test module runs in full per mutation.
 
 Usage:
     python3 tools/mutation_check.py            # all mutations
@@ -44,7 +48,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT_SECONDS = 90
-EXCLUDED_MODULES = {"test_playground", "test_share_link"}
+EXCLUDED_MODULES = {"test_playground", "test_share_link",
+                    "test_fuzz_invariants"}
 
 # name, file, exact original text, mutated text, what breaks
 MUTATIONS = [
@@ -282,7 +287,9 @@ def main() -> int:
           f"({', '.join(modules)}).")
     print("Excluded per mutation: tests.test_playground and "
           "tests.test_share_link, which test the JavaScript port "
-          "these Python mutations do not touch.")
+          "these Python mutations do not touch, and "
+          "tests.test_fuzz_invariants, whose 500 seeded schedules "
+          "would multiply the runtime.")
 
     with tempfile.TemporaryDirectory(prefix="reprise-mutation-") as tmp:
         workdir = Path(tmp) / "repo"

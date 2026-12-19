@@ -76,10 +76,15 @@ class Rule:
 
 def _format_until(value: date | datetime) -> str:
     if isinstance(value, datetime):
-        text = value.strftime("%Y%m%dT%H%M%S")
         if value.tzinfo is not None:
-            text += "Z"
-        return text
+            # An aware UNTIL is spelled in UTC. Converting first is
+            # what keeps the instant: relabelling a +07:00 wall time
+            # with Z would move the end of the series by seven hours.
+            from datetime import timezone
+
+            return value.astimezone(timezone.utc).strftime(
+                "%Y%m%dT%H%M%SZ")
+        return value.strftime("%Y%m%dT%H%M%S")
     return value.strftime("%Y%m%d")
 
 
