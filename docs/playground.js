@@ -1802,9 +1802,123 @@ function comparePlayground(inputA, inputB) {
     both: rows.filter((row) => row.status === "both").length };
 }
 
+/* Shareable link state.
+ *
+ * The whole playground case lives in the URL fragment, after the #,
+ * so a link opens the exact case with no server involved and nothing
+ * is sent anywhere: rule A (DTSTART, time zone, RRULE, EXDATE,
+ * RDATE, or pasted .ics), the why candidate, and compare rule B.
+ * Values equal to the page defaults are omitted, so the default case
+ * keeps a clean URL and a shared link only carries what differs.
+ *
+ * Decoding never throws. Unknown parameters are ignored, a repeated
+ * parameter keeps its first value, control characters are stripped,
+ * and a value longer than its field cap is dropped back to the
+ * default and named in the returned ignored list. A value that fits
+ * but is not a valid rule is restored as typed and the expansion
+ * rejects it by name, exactly as if it had been typed by hand.
+ */
+
+const SHARE_FIELDS = [
+  // key, URL parameter, page element id, length cap, multiline
+  ["dtstart", "dtstart", "dtstart", 64, false],
+  ["tzid", "tz", "tzid", 100, false],
+  ["rrule", "rrule", "rrule", 2000, false],
+  ["exdate", "exdate", "exdate", 2000, false],
+  ["rdate", "rdate", "rdate", 2000, false],
+  ["ics", "ics", "ics", 8000, true],
+  ["candidate", "candidate", "candidate", 64, false],
+  ["dtstartB", "dtstart-b", "dtstart-b", 64, false],
+  ["rruleB", "rrule-b", "rrule-b", 2000, false],
+];
+const SHARE_DEFAULTS = Object.freeze({
+  dtstart: "2026-01-30T09:00",
+  tzid: "Asia/Jakarta",
+  rrule: "FREQ=MONTHLY;BYDAY=-1FR;COUNT=6",
+  exdate: "",
+  rdate: "",
+  ics: "",
+  candidate: "2026-02-20T09:00",
+  dtstartB: "2026-01-25T09:00",
+  rruleB: "FREQ=MONTHLY;COUNT=6",
+});
+
+function sanitizeShareValue(value, multiline) {
+  const text = value === null || value === undefined
+    ? "" : String(value);
+  // Strip control characters. Tab and newline survive only in the
+  // multiline .ics field, where they are part of the value.
+  return multiline
+    ? text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    : text.replace(/[\u0000-\u001f\u007f]/g, "");
+}
+
+/* Field keys whose current value is too long to carry in a link.
+ * Encoding omits them rather than truncating, because a truncated
+ * rule would silently open a different case than the one shared. */
+function shareStateIssues(state) {
+  const issues = [];
+  for (const [key, , , cap, multiline] of SHARE_FIELDS) {
+    const raw = state && key in state
+      ? state[key] : SHARE_DEFAULTS[key];
+    const value = sanitizeShareValue(raw, multiline).trim();
+    if (value.length > cap) issues.push(key);
+  }
+  return issues;
+}
+
+function encodeShareState(state) {
+  const params = new URLSearchParams();
+  for (const [key, param, , cap, multiline] of SHARE_FIELDS) {
+    const raw = state && key in state
+      ? state[key] : SHARE_DEFAULTS[key];
+    const value = sanitizeShareValue(raw, multiline).trim();
+    if (value.length > cap) continue;
+    if (value === SHARE_DEFAULTS[key]) continue;
+    params.set(param, value);
+  }
+  return params.toString();
+}
+
+function decodeShareState(hash) {
+  const state = { ...SHARE_DEFAULTS };
+  const ignored = [];
+  if (typeof hash !== "string") return { state, ignored };
+  let text = hash;
+  const hashAt = text.indexOf("#");
+  if (hashAt !== -1) text = text.slice(hashAt + 1);
+  if (text.startsWith("?")) text = text.slice(1);
+  if (!text) return { state, ignored };
+  let params;
+  try {
+    params = new URLSearchParams(text);
+  } catch (err) {
+    return { state, ignored: ["link"] };
+  }
+  const known = new Set(SHARE_FIELDS.map((field) => field[1]));
+  for (const name of params.keys()) {
+    if (!known.has(name) && !ignored.includes(name)) {
+      ignored.push(name);
+    }
+  }
+  for (const [key, param, , cap, multiline] of SHARE_FIELDS) {
+    if (!params.has(param)) continue;
+    // get() returns the first value when a parameter repeats.
+    const value = sanitizeShareValue(params.get(param), multiline);
+    if (value.length > cap) {
+      ignored.push(param);
+      continue;
+    }
+    state[key] = multiline ? value : value.trim();
+  }
+  return { state, ignored };
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { expandPlayground, whyPlayground,
-    comparePlayground, PlaygroundError };
+    comparePlayground, PlaygroundError,
+    encodeShareState, decodeShareState, shareStateIssues,
+    SHARE_DEFAULTS, SHARE_FIELDS };
 }
 
 /* Page wiring. Everything below runs only in a browser. */
@@ -1866,7 +1980,102 @@ if (typeof document !== "undefined") {
     box.hidden = false;
   }
 
+  /* Shareable link: restore on load, keep the fragment in step as
+   * inputs change, and offer a copy button. replaceState is used so
+   * typing does not fill the history with one entry per keystroke. */
+  function readShareState() {
+    const state = {};
+    for (const [key, , elementId] of SHARE_FIELDS) {
+      state[key] = document.getElementById(elementId).value.trim();
+    }
+    return state;
+  }
+  function applyShareState(state) {
+    for (const [key, , elementId] of SHARE_FIELDS) {
+      const element = document.getElementById(elementId);
+      if (elementId === "tzid" &&
+          ![...element.options].some(
+            (option) => option.value === state[key])) {
+        // A shared zone outside the short list, valid IANA or not,
+        // becomes a real option so it is restored exactly. An
+        // unknown zone then gets the named TZID rejection on run,
+        // never a silent swap to a different zone.
+        const option = document.createElement("option");
+        option.value = state[key];
+        option.textContent = state[key] || "Floating local time";
+        element.appendChild(option);
+      }
+      element.value = state[key];
+    }
+  }
+  function shareUrl() {
+    const encoded = encodeShareState(readShareState());
+    const base = window.location.href.split("#")[0];
+    return encoded ? base + "#" + encoded : base;
+  }
+  function syncShareUrl() {
+    try {
+      window.history.replaceState(null, "", shareUrl());
+    } catch (err) {
+      // Some browsers refuse replaceState on file: pages. The copy
+      // button still builds the same link by hand.
+    }
+  }
+  function shareStatus(text) {
+    document.getElementById("share-status").textContent = text;
+  }
+  function restoreFromLink() {
+    if (!window.location.hash || window.location.hash === "#") return;
+    const { state, ignored } = decodeShareState(window.location.hash);
+    applyShareState(state);
+    if (ignored.length) {
+      shareStatus("Some link values were unknown or too long and " +
+        "were ignored: " + ignored.join(", ") +
+        ". The rest of the case was restored as shared.");
+    }
+    syncShareUrl();
+  }
+  async function copyShareLink() {
+    syncShareUrl();
+    const url = shareUrl();
+    const issues = shareStateIssues(readShareState());
+    const labels = { ics: "the pasted .ics text",
+      rrule: "rule A", rruleB: "rule B", exdate: "EXDATE",
+      rdate: "RDATE", dtstart: "DTSTART", tzid: "the time zone",
+      candidate: "the candidate", dtstartB: "rule B DTSTART" };
+    const leftOut = issues.length
+      ? " Left out because it is too long for a link: " +
+        issues.map((key) => labels[key] || key).join(", ") + "."
+      : "";
+    try {
+      await navigator.clipboard.writeText(url);
+      shareStatus("Link copied. It opens this exact case, " +
+        "including the why candidate and compare rule B." + leftOut);
+    } catch (err) {
+      const holder = document.createElement("input");
+      holder.value = url;
+      holder.setAttribute("readonly", "");
+      holder.style.position = "fixed";
+      holder.style.opacity = "0";
+      document.body.appendChild(holder);
+      holder.select();
+      let copied = false;
+      try {
+        copied = document.execCommand("copy");
+      } catch (copyErr) {
+        copied = false;
+      }
+      holder.remove();
+      shareStatus(copied
+        ? "Link copied. It opens this exact case, including the " +
+          "why candidate and compare rule B." + leftOut
+        : "Copy was refused by the browser. The address bar " +
+          "already holds the shareable link for this case." + leftOut);
+    }
+  }
+
   function run() {
+    syncShareUrl();
     const errorBox = document.getElementById("error");
     errorBox.hidden = true;
     let data;
@@ -2007,6 +2216,7 @@ if (typeof document !== "undefined") {
     }
   }
   function askWhy() {
+    syncShareUrl();
     const answer = document.getElementById("why-answer");
     try {
       const input = currentInput();
@@ -2036,6 +2246,7 @@ if (typeof document !== "undefined") {
       document.getElementById("ics").value = "";
       document.getElementById("exdate").value = "";
       document.getElementById("rdate").value = "";
+      shareStatus("");
       run();
       askWhy();
     });
@@ -2068,6 +2279,7 @@ if (typeof document !== "undefined") {
       askWhy();
     });
   function runCompare() {
+    syncShareUrl();
     const errorBox = document.getElementById("compare-error");
     errorBox.hidden = true;
     const body = document.getElementById("compare-rows");
@@ -2112,6 +2324,25 @@ if (typeof document !== "undefined") {
       event.preventDefault();
       runCompare();
     });
+  for (const [, , elementId] of SHARE_FIELDS) {
+    const onEdit = () => {
+      shareStatus("");
+      syncShareUrl();
+    };
+    document.getElementById(elementId)
+      .addEventListener("input", onEdit);
+    document.getElementById(elementId)
+      .addEventListener("change", onEdit);
+  }
+  document.getElementById("copy-link").addEventListener("click",
+    copyShareLink);
+  window.addEventListener("hashchange", () => {
+    restoreFromLink();
+    run();
+    askWhy();
+    runCompare();
+  });
+  restoreFromLink();
   run();
   askWhy();
   runCompare();

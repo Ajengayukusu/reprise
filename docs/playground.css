@@ -158,7 +158,17 @@ h2 {
   cursor: pointer;
 }
 .run:hover { background: var(--kept); border-color: var(--kept); }
-.run-secondary { margin: 0; }
+".run-secondary { margin: 0; }
+.copy-link { margin-left: 0.6rem; }
+.share-status {
+  font-family: var(--mono);
+  font-size: 0.9rem;
+  color: var(--kept);
+  margin: 0 0 0.4rem;
+  overflow-wrap: anywhere;
+}
+.share-status:empty { margin: 0; }
+.share-hint { margin: 0 0 1rem; max-width: 44rem; }
 
 :focus-visible {
   outline: 3px solid var(--focus);

@@ -84,6 +84,13 @@
         </div>
       </div>
       <button id="run" type="submit" class="run">Expand rule</button>
+      <button id="copy-link" type="button"
+              class="run run-secondary copy-link">Copy shareable link</button>
+      <p id="share-status" class="share-status" aria-live="polite"></p>
+      <p class="hint share-hint">The address bar updates as you type.
+      A copied link opens this exact case, rule, why candidate, and
+      compare rule B included. The case lives in the part of the
+      address after the #, so nothing is sent to a server.</p>
       <p id="error" class="error" role="alert" hidden></p>
     </form>
   </section>
@@ -208,6 +215,11 @@
     <a href="https://github.com/Ajengayukusu/reprise">repository</a>
     covers the full year range, standard library only, with the
     test suite as proof.</p>
+    <p>Shareable links carry the case in the URL fragment, the part
+    after the #, which browsers never send to a server. Unknown or
+    overlong link values are ignored and named on the page, and a
+    value that is not a valid rule is rejected by name, exactly as
+    if it had been typed.</p>
     <p>Daylight saving policy, same as the engine: a generated local
     time that does not exist is ignored and does not count toward
     <code>COUNT</code> (RFC 5545 section 3.3.10); a local time that

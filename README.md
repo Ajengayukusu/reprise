@@ -38,6 +38,18 @@ occurrences, verdicts, and human explanations. The playground covers
 years 1900 to 2200; outside that it rejects by name and the CLI here
 covers the full range.
 
+Every playground case is a shareable link. The address bar updates
+as you type, and the Copy shareable link button copies a URL whose
+fragment, the part after the #, carries rule A, the why candidate,
+and compare rule B, so the link opens the exact case with nothing
+sent to a server. For example, this link opens the New York spring
+forward case with 02:30 on March 8 already asked about:
+[the DST gap case](https://ajengayukusu.github.io/reprise/#dtstart=2026-03-06T02%3A30&tz=America%2FNew_York&rrule=FREQ%3DDAILY%3BCOUNT%3D4&candidate=2026-03-08T02%3A30).
+A hand edited or hostile fragment cannot crash the page: unknown
+parameters are ignored and named, overlong values fall back to the
+page defaults, and a value that is simply not a valid rule is
+restored as typed and rejected by name, exactly as if typed.
+
 **Watch it run:** [59 second demo video](docs/demo.mp4), real CLI output
 and the real web timeline, nothing mocked.
 
@@ -111,6 +123,10 @@ the offending part named on stderr, for example
 - Compares two rules side by side in the playground, marking the
   dates only one rule produces, for example payday moving from the
   25th to the last Friday.
+- Shares a playground case as a link: rule, why candidate, and
+  compare rule B ride in the URL fragment, restored on open, with
+  hostile fragments ignored by name or rejected by name, never a
+  crash and never a silent swap to a different case.
 - Exports occurrences to a plain `.ics` file (`--ics-out`) or JSON.
 - Finds the next occurrence after a moment, and overlaps between two
   schedules.
@@ -194,7 +210,7 @@ never silently:
 
 ## Edge cases, named and tested
 
-The suite is 197 tests. It covers, by name:
+The suite is 201 tests. It covers, by name:
 
 - RFC 5545 worked examples, including daily until, every other week,
   weekly Tuesday and Thursday, and monthly first Friday.
@@ -230,11 +246,78 @@ The suite is 197 tests. It covers, by name:
   (query strings, wrong methods, wrong content type, giant integers),
   and the `why` verdicts for kept, skipped-period, count-exhausted,
   gap, excluded, and wrong-hour dates.
+- Shareable link round trips and hostile fragments: unknown,
+  repeated, malformed, and overlong parameters, control characters,
+  markup as inert text, floating zone carried explicitly, and the
+  restored case expanding and comparing identically to the typed
+  case (`tests/test_share_link.py`, 50 checks under Node).
 - Offset `DTSTART` normalised to UTC, `EXDATE` and `RDATE` carrying
   their own `TZID`, Pacific/Apia skipped day, Lord Howe half-hour gap,
   Kathmandu quarter-hour offset, conflicts, `WKST` grids, and a rule
   naming every second of a year answered by streaming, not by building
   31 million candidates.
+
+## Proof, measured
+
+Two checks beyond the test suite, both reproducible from this
+repository with the standard library only. The numbers below are
+measured, not estimated, and each script fails loudly if the code
+drifts from what it claims to measure.
+
+**Mutation check.** `tools/mutation_check.py` applies 30 hand
+picked semantic mutations to a temporary copy of the engine and
+parser, one at a time, and runs the Python test modules against
+each mutated copy: COUNT off by one, UNTIL made exclusive, EXDATE
+or RDATE ignored, BYSETPOS, BYMONTHDAY, BYYEARDAY, BYWEEKNO, and
+ordinal BYDAY negative positions shifted, the week 1 four day rule
+relaxed, Easter computed wrong, BYEASTER sign flipped, a daylight
+saving gap counted, a repeated local time resolved to its second
+occurrence, INTERVAL and WKST shifted, BYMONTH ignored, duplicates
+kept, and parser guards removed (COUNT with UNTIL, BYSECOND=60,
+INTERVAL=0, BYWEEKNO outside YEARLY, ordinal BYDAY with DAILY,
+duplicate rule parts). A mutation is killed when the suite fails.
+
+Measured 18 December 2026 on this machine: **30 of 30 mutations
+killed, 0 survived**, against a baseline of 194 Python tests per
+mutation. The two JavaScript test modules are excluded per
+mutation because they test the playground port, which these Python
+mutations do not touch. The first run killed 29 of 30: removing
+the duplicate guard survived, because no test generated the same
+instant twice. That hole is now pinned by
+`test_same_instant_from_two_easter_years_kept_once`, where
+BYEASTER offsets from two Easter years name the same day, and the
+rerun kills all 30. Honest limit: the set is defined and finite,
+30 semantic changes chosen by hand, not an exhaustive mutation of
+every operator in the code. Reproduce with
+`python3 tools/mutation_check.py`, about two minutes here, exit
+code 1 and named survivors if any mutation ever survives again.
+
+**Performance.** `tools/benchmark.py` times the heaviest patterns
+the engine claims to handle, and verifies the occurrence count and
+end reason on every timed run, so a fast wrong answer fails
+instead of looking good. Expansion only, schedule parsed once
+outside the timing, median of the repeats shown, Python 3.12.3 on
+Linux x86_64, measured 18 December 2026 on this machine. Other
+machines will differ; rerun `python3 tools/benchmark.py
+--markdown` for local numbers.
+
+| Pattern | Occurrences | End | Median | Fastest | Repeats |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Every second of a year, BYSETPOS=-1, COUNT=5 (31,536,000 candidates a year, trace on) | 5 | count | 18.9 ms | 18.3 ms | 26 |
+| One second a year, SECONDLY limited to Jan 1 00:00:00, COUNT=2 | 2 | count | 2.6 ms | 2.5 ms | 50 |
+| SECONDLY COUNT=1000000 at the maximum limit, floating | 10000 | limit | 30.0 ms | 29.1 ms | 17 |
+| SECONDLY COUNT=1000000 at the maximum limit, America/New_York | 10000 | limit | 92.3 ms | 91.0 ms | 6 |
+| DAILY COUNT=1000000 at the maximum limit | 10000 | limit | 45.2 ms | 44.4 ms | 11 |
+| BYWEEKNO weeks 1, 20, 52, and last, every weekday, COUNT=200 | 200 | count | 22.9 ms | 22.5 ms | 22 |
+| BYEASTER Good Friday, Easter, Easter Monday, COUNT=300 (100 Easters) | 300 | count | 2.2 ms | 2.1 ms | 50 |
+| Impossible SECONDLY pattern, February 30, stops and reports no_occurrence | 0 | no_occurrence | 118.6 ms | 118.2 ms | 5 |
+| Impossible MONTHLY pattern, February 30, stops and reports no_occurrence | 0 | no_occurrence | 24.6 ms | 24.4 ms | 19 |
+
+The slowest case is the impossible SECONDLY pattern, which scans
+its bounded horizon before reporting `no_occurrence` instead of
+stepping second by second forever. The every second of a year
+case is answered by streaming and arithmetic BYSETPOS selection,
+never by building 31 million candidates.
 
 ## Ready now / Proof
 
@@ -246,6 +329,9 @@ The suite is 197 tests. It covers, by name:
 | `BYWEEKNO`, `BYEASTER`, human explanations | `tests/test_weekno_easter.py` |
 | Playground port matches this engine | `tests/test_playground.py`, 186 cases |
 | Two-rule compare | playground section 6, `tests/test_playground.py` |
+| Shareable link opens the exact case | Copy shareable link button, `tests/test_share_link.py` |
+| Suite notices a wrong engine | `python3 tools/mutation_check.py`, 30 of 30 killed |
+| Heaviest patterns stay fast | `python3 tools/benchmark.py --markdown`, table above |
 | DST gap ignored, not counted | `tests/test_dst.py`, and the March 2026 command above |
 | Hostile input fails loudly | `tests/test_hostile.py`, exit code 2 from the CLI |
 | Trace names the deciding part | `--explain` flag, web Decision trace section |
@@ -275,6 +361,8 @@ reprise/
   web.py       standard library web timeline and JSON API
   static/      timeline page, no external assets
 tests/         RFC examples, DST, hostile input, properties, CLI, web,
-               week numbers, Easter, playground differential battery
+               week numbers, Easter, playground differential battery,
+               shareable link round trips and hostile fragments
+tools/         mutation_check.py, benchmark.py (see Proof, measured)
 examples/      sample .ics files for the commands above
 ```
