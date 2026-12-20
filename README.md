@@ -426,7 +426,7 @@ reprise/
   engine.py    expansion, decision trace, next, conflicts
   model.py     Rule, Schedule, Occurrence, TraceEntry
   errors.py    named input errors
-  cli.py       expand, next, check, conflicts, serve
+  cli.py       expand, why, next, check, conflicts, serve
   web.py       standard library web timeline and JSON API
   static/      timeline page, no external assets
 tests/         RFC examples, DST, hostile input, properties, CLI, web,

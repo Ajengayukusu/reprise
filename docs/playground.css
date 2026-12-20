@@ -360,3 +360,9 @@ h2 {
   margin-top: 1.1rem;
   list-style: none;
 }
+
+@media (max-width: 480px) {
+  .trace-table { font-size: 0.8rem; table-layout: fixed; }
+  .trace-table th, .trace-table td { padding: 0.35rem 0.3rem 0.35rem 0; overflow-wrap: anywhere; }
+  .trace-table .candidate, .trace-table .reason { white-space: normal; }
+}
