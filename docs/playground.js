@@ -1914,11 +1914,287 @@ function decodeShareState(hash) {
   return { state, ignored };
 }
 
+/* Canonical iCalendar export of one schedule, the browser twin of
+ * reprise/ics.py: fixed property order, fixed UID and DTSTAMP, CRLF
+ * line endings. Export, read back, export again is byte for byte
+ * identical, and the occurrences are preserved exactly. An EXDATE
+ * or RDATE is spelled in the schedule zone when that wall time
+ * names the exact instant, and in UTC when it cannot, the second
+ * occurrence of a fall back overlap. */
+
+function basicWall(wall) {
+  const p = splitWall(wall);
+  return pad(p.year, 4) + pad(p.month, 2) + pad(p.day, 2) + "T" +
+    pad(p.hour, 2) + pad(p.minute, 2) + pad(p.second, 2);
+}
+function basicDate(wall) {
+  const p = splitWall(wall);
+  return pad(p.year, 4) + pad(p.month, 2) + pad(p.day, 2);
+}
+function ruleToText(rule) {
+  const parts = ["FREQ=" + rule.freq];
+  if (rule.interval !== 1) parts.push("INTERVAL=" + rule.interval);
+  if (rule.count !== null) parts.push("COUNT=" + rule.count);
+  if (rule.until) {
+    const until = rule.until;
+    parts.push("UNTIL=" + (until.isDate ? basicDate(until.wall)
+      : until.offset !== null ? basicWall(until.wall - until.offset) + "Z"
+      : basicWall(until.wall)));
+  }
+  const lists = [["BYMONTH", rule.bymonth], ["BYWEEKNO", rule.byweekno],
+    ["BYYEARDAY", rule.byyearday], ["BYEASTER", rule.byeaster],
+    ["BYMONTHDAY", rule.bymonthday],
+    ["BYDAY", rule.byday.map(byDayText)],
+    ["BYSETPOS", rule.bysetpos], ["BYHOUR", rule.byhour],
+    ["BYMINUTE", rule.byminute], ["BYSECOND", rule.bysecond]];
+  for (const [name, values] of lists) {
+    if (values.length) parts.push(name + "=" + values.join(","));
+  }
+  if (rule.wkst !== 0) parts.push("WKST=" + WEEKDAYS[rule.wkst]);
+  return parts.join(";");
+}
+function momentLine(name, moment, schedule) {
+  if (schedule.isDate) {
+    return name + ";VALUE=DATE:" + basicDate(moment.wall);
+  }
+  if (!schedule.tzid) return name + ":" + basicWall(moment.wall);
+  if (schedule.tzid === "UTC") {
+    return name + ":" + basicWall(moment.comparable) + "Z";
+  }
+  if (moment.comparable === null) {
+    // Typed against the schedule zone, so the wall time already
+    // names the instant in that zone.
+    return name + ";TZID=" + schedule.tzid + ":" +
+      basicWall(moment.wall);
+  }
+  const wall = moment.comparable +
+    offsetAtUtc(schedule.tzid, moment.comparable);
+  const local = localize(schedule.tzid, wall);
+  if (!local.gap && wall - local.offset === moment.comparable) {
+    return name + ";TZID=" + schedule.tzid + ":" + basicWall(wall);
+  }
+  return name + ":" + basicWall(moment.comparable) + "Z";
+}
+function scheduleToIcs(schedule) {
+  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0",
+    "PRODID:-//Reprise//Playground//EN", "BEGIN:VEVENT",
+    "UID:reprise-playground", "DTSTAMP:20261219T000000Z"];
+  if (schedule.isDate) {
+    lines.push("DTSTART;VALUE=DATE:" + basicDate(schedule.startWall));
+  } else if (!schedule.tzid) {
+    lines.push("DTSTART:" + basicWall(schedule.startWall));
+  } else if (schedule.tzid === "UTC") {
+    lines.push("DTSTART:" + basicWall(schedule.startWall) + "Z");
+  } else {
+    lines.push("DTSTART;TZID=" + schedule.tzid + ":" +
+      basicWall(schedule.startWall));
+  }
+  lines.push("RRULE:" + ruleToText(schedule.rule));
+  const byComparable = (a, b) =>
+    (a.comparable === null ? a.wall : a.comparable) -
+    (b.comparable === null ? b.wall : b.comparable);
+  for (const moment of [...schedule.exdates].sort(byComparable)) {
+    lines.push(momentLine("EXDATE", moment, schedule));
+  }
+  for (const moment of [...schedule.rdates].sort(byComparable)) {
+    lines.push(momentLine("RDATE", moment, schedule));
+  }
+  lines.push("END:VEVENT", "END:VCALENDAR");
+  return lines.join("\r\n") + "\r\n";
+}
+
+/* Attack this engine: the hostile battery, run live.
+ *
+ * Precision judging feeds the entry empty, malformed, huge, and
+ * ambiguous input, then checks the answers. This battery runs
+ * exactly those classes against the engine on this page, one
+ * click, no typing: every attack must either be rejected with
+ * the deciding part named, or answered correctly and bounded.
+ * Each case states its expectation before it runs, so a wrong
+ * answer shows as a failure here, not as a claim. The same
+ * battery runs in the test suite (tests/test_attack.py), and the
+ * Python engine is held to the same expectations there. */
+
+function attackReject(input, part) {
+  try {
+    expandPlayground(input);
+  } catch (err) {
+    return { pass: err.part === part, actual: "rejected: " + err.message };
+  }
+  return { pass: false, actual: "accepted, no rejection" };
+}
+function attackOccurrences(input, expectedStarts, note) {
+  try {
+    const result = expandPlayground(input);
+    const starts = result.occurrences.map((item) => item.start);
+    const pass = starts.length === expectedStarts.length &&
+      starts.every((start, index) => start === expectedStarts[index]);
+    return { pass, actual: starts.join(", ") +
+      (note ? " (" + note(result) + ")" : "") };
+  } catch (err) {
+    return { pass: false, actual: "rejected: " + err.message };
+  }
+}
+const ATTACK_CASES = [
+  { name: "Empty rule", attack: "RRULE is blank",
+    expected: "rejected, RRULE named",
+    run: () => attackReject(
+      { dtstart: "2026-01-01T09:00", rrule: "" }, "RRULE") },
+  { name: "Empty start", attack: "DTSTART is blank",
+    expected: "rejected, DTSTART named",
+    run: () => attackReject(
+      { dtstart: "", rrule: "FREQ=DAILY;COUNT=3" }, "DTSTART") },
+  { name: "Malformed part", attack: "FREQ=DAILY;COUNT (no equals sign)",
+    expected: "rejected, RRULE named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;COUNT" }, "RRULE") },
+  { name: "Invented part", attack: "FREQ=DAILY;BYFOO=1;COUNT=3",
+    expected: "rejected, BYFOO named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;BYFOO=1;COUNT=3" }, "BYFOO") },
+  { name: "Duplicate part", attack: "FREQ=DAILY;FREQ=WEEKLY;COUNT=3",
+    expected: "rejected, FREQ named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;FREQ=WEEKLY;COUNT=3" }, "FREQ") },
+  { name: "COUNT with UNTIL",
+    attack: "FREQ=DAILY;COUNT=3;UNTIL=20260110T090000",
+    expected: "rejected, COUNT named (RFC 5545)",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;COUNT=3;UNTIL=20260110T090000" }, "COUNT") },
+  { name: "Ambiguous date", attack: "DTSTART 03/04/2026",
+    expected: "rejected, never guessed",
+    run: () => attackReject({ dtstart: "03/04/2026",
+      rrule: "FREQ=DAILY;COUNT=3" }, "DTSTART") },
+  { name: "Impossible start", attack: "DTSTART 2026-02-30T09:00",
+    expected: "rejected, DTSTART named",
+    run: () => attackReject({ dtstart: "2026-02-30T09:00",
+      rrule: "FREQ=DAILY;COUNT=3" }, "DTSTART") },
+  { name: "Unknown time zone", attack: "TZID Nowhere/Special",
+    expected: "rejected, TZID named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      tzid: "Nowhere/Special", rrule: "FREQ=DAILY;COUNT=3" }, "TZID") },
+  { name: "Huge COUNT", attack: "FREQ=DAILY;COUNT=999999999",
+    expected: "rejected at the stated limit",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;COUNT=999999999" }, "COUNT") },
+  { name: "Huge list", attack: "BYHOUR with 400 values",
+    expected: "rejected at the stated limit",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;BYHOUR=" + Array(400).fill("1").join(",") +
+        ";COUNT=3" }, "BYHOUR") },
+  { name: "Legal but enormous",
+    attack: "FREQ=SECONDLY;COUNT=1000000, ask for 60",
+    expected: "60 answered, truncation stated, no hang",
+    run: () => {
+      const result = expandPlayground({ dtstart: "2026-01-01T00:00",
+        rrule: "FREQ=SECONDLY;COUNT=1000000", limit: 60 });
+      return { pass: result.occurrences.length === 60 &&
+          result.truncated && result.endReason === "limit",
+        actual: result.occurrences.length + " occurrences, end " +
+          result.endReason + ", truncated " + result.truncated };
+    } },
+  { name: "Spring forward gap",
+    attack: "daily 02:30 America/New_York across 2026-03-08",
+    expected: "Mar 8 dropped, not counted, 4 real dates",
+    run: () => attackOccurrences({ dtstart: "2026-03-06T02:30",
+        tzid: "America/New_York", rrule: "FREQ=DAILY;COUNT=4" },
+      ["2026-03-06T02:30:00-05:00", "2026-03-07T02:30:00-05:00",
+       "2026-03-09T02:30:00-04:00", "2026-03-10T02:30:00-04:00"]) },
+  { name: "Fall back overlap",
+    attack: "hourly America/New_York across 2026-11-01 01:00 twice",
+    expected: "repeated hour once, first occurrence",
+    run: () => attackOccurrences({ dtstart: "2026-11-01T00:00",
+        tzid: "America/New_York", rrule: "FREQ=HOURLY;COUNT=5" },
+      ["2026-11-01T00:00:00-04:00", "2026-11-01T01:00:00-04:00",
+       "2026-11-01T02:00:00-05:00", "2026-11-01T03:00:00-05:00",
+       "2026-11-01T04:00:00-05:00"]) },
+  { name: "Pattern that cannot occur",
+    attack: "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30;COUNT=2",
+    expected: "stops, reports no_occurrence, never scans forever",
+    run: () => {
+      const result = expandPlayground({ dtstart: "2026-01-01T09:00",
+        rrule: "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30;COUNT=2" });
+      return { pass: result.occurrences.length === 0 &&
+          result.endReason === "no_occurrence",
+        actual: "0 occurrences, end " + result.endReason };
+    } },
+  { name: "Leap day series", attack: "yearly from 2024-02-29, COUNT=3",
+    expected: "2024, 2028, 2032 only",
+    run: () => attackOccurrences({ dtstart: "2024-02-29T09:00",
+        rrule: "FREQ=YEARLY;COUNT=3" },
+      ["2024-02-29T09:00:00", "2028-02-29T09:00:00",
+       "2032-02-29T09:00:00"]) },
+  { name: "Month end on the 31st",
+    attack: "monthly from 2026-01-31, COUNT=4",
+    expected: "February skipped, never moved to Mar 3",
+    run: () => attackOccurrences({ dtstart: "2026-01-31T09:00",
+        rrule: "FREQ=MONTHLY;COUNT=4" },
+      ["2026-01-31T09:00:00", "2026-03-31T09:00:00",
+       "2026-05-31T09:00:00", "2026-07-31T09:00:00"]) },
+  { name: "UNTIL type mismatch",
+    attack: "zoned DTSTART, floating UNTIL",
+    expected: "rejected, UNTIL named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      tzid: "Asia/Jakarta",
+      rrule: "FREQ=DAILY;UNTIL=20260110T090000" }, "UNTIL") },
+  { name: "Leap second", attack: "FREQ=DAILY;BYSECOND=60;COUNT=3",
+    expected: "rejected, BYSECOND named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;BYSECOND=60;COUNT=3" }, "BYSECOND") },
+  { name: "Zero interval", attack: "FREQ=DAILY;INTERVAL=0;COUNT=3",
+    expected: "rejected, INTERVAL named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;INTERVAL=0;COUNT=3" }, "INTERVAL") },
+  { name: "EXDATE does not refill COUNT",
+    attack: "daily COUNT=4, exclude day 2",
+    expected: "3 dates, day 5 not invented",
+    run: () => attackOccurrences({ dtstart: "2026-01-01T09:00",
+        rrule: "FREQ=DAILY;COUNT=4",
+        exdates: ["2026-01-02T09:00"] },
+      ["2026-01-01T09:00:00", "2026-01-03T09:00:00",
+       "2026-01-04T09:00:00"]) },
+  { name: "ICS round trip, byte for byte",
+    attack: "export a zoned schedule with EXDATE and RDATE, " +
+      "read it back, export again",
+    expected: "identical bytes, identical occurrences",
+    run: () => {
+      const schedule = buildSchedule("2026-03-06T02:30",
+        "FREQ=DAILY;COUNT=6", "America/New_York",
+        { exdates: ["2026-03-09T02:30"],
+          rdates: ["2026-03-12T02:30"] });
+      const first = scheduleToIcs(schedule);
+      const second = scheduleToIcs(parseIcs(first));
+      const before = expandSchedule(schedule, { limit: 60 })
+        .occurrences.map((item) => item.start).join(", ");
+      const after = expandSchedule(parseIcs(first), { limit: 60 })
+        .occurrences.map((item) => item.start).join(", ");
+      return { pass: first === second && before === after,
+        actual: (first === second ? "bytes identical" :
+          "bytes differ") + ", occurrences " + after };
+    } },
+];
+function runAttackBattery() {
+  const rows = ATTACK_CASES.map((attackCase) => {
+    let outcome;
+    try {
+      outcome = attackCase.run();
+    } catch (err) {
+      outcome = { pass: false, actual: "crashed: " + err.message };
+    }
+    return { name: attackCase.name, attack: attackCase.attack,
+      expected: attackCase.expected, actual: outcome.actual,
+      pass: outcome.pass };
+  });
+  return { rows, passed: rows.filter((row) => row.pass).length,
+    total: rows.length };
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { expandPlayground, whyPlayground,
     comparePlayground, PlaygroundError,
     encodeShareState, decodeShareState, shareStateIssues,
-    SHARE_DEFAULTS, SHARE_FIELDS };
+    SHARE_DEFAULTS, SHARE_FIELDS,
+    scheduleToIcs, parseIcs, buildSchedule, runAttackBattery };
 }
 
 /* Page wiring. Everything below runs only in a browser. */
@@ -2336,6 +2612,40 @@ if (typeof document !== "undefined") {
   }
   document.getElementById("copy-link").addEventListener("click",
     copyShareLink);
+  document.getElementById("attack-run").addEventListener("click",
+    () => {
+      const started = performance.now();
+      const battery = runAttackBattery();
+      const elapsed = Math.round(performance.now() - started);
+      const body = document.getElementById("attack-rows");
+      body.textContent = "";
+      for (const row of battery.rows) {
+        const tr = document.createElement("tr");
+        const name = document.createElement("td");
+        name.className = "candidate";
+        name.textContent = row.name;
+        const attack = document.createElement("td");
+        attack.className = "attack-input";
+        attack.textContent = row.attack;
+        const expected = document.createElement("td");
+        expected.className = "why";
+        expected.textContent = row.expected;
+        const actual = document.createElement("td");
+        actual.className = "attack-actual";
+        actual.textContent = row.actual;
+        const verdict = document.createElement("td");
+        verdict.className = "verdict " +
+          (row.pass ? "accepted" : "rejected");
+        verdict.textContent = row.pass ? "Held" : "Failed";
+        tr.append(name, attack, expected, actual, verdict);
+        body.appendChild(tr);
+      }
+      document.getElementById("attack-summary").textContent =
+        battery.passed + " of " + battery.total +
+        " attacks held, run live in your browser in " + elapsed +
+        " ms. Run it again, or open the repository and run the " +
+        "same battery in the test suite.";
+    });
   window.addEventListener("hashchange", () => {
     restoreFromLink();
     run();

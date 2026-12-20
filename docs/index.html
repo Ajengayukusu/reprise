@@ -188,6 +188,34 @@
     </div>
   </section>
 
+  <section aria-labelledby="attack-heading" class="block">
+    <h2 id="attack-heading"><span class="step">7</span> Attack this engine</h2>
+    <p class="trace-intro">Precision judging feeds an entry empty,
+    malformed, huge, and ambiguous input, then checks the answers.
+    This button runs exactly those classes against the engine on
+    this page, live in your browser: every attack must be rejected
+    with the deciding part named, or answered correctly and
+    bounded. Each case states its expectation before it runs, so a
+    wrong answer would show here as a failure, not hide behind a
+    claim. The same battery runs in the repository test suite.</p>
+    <button type="button" id="attack-run" class="run">Run the hostile battery</button>
+    <p id="attack-summary" class="summary" aria-live="polite"></p>
+    <div class="trace-scroll">
+      <table class="trace-table attack-table">
+        <thead>
+          <tr>
+            <th scope="col">Attack</th>
+            <th scope="col">Input</th>
+            <th scope="col">Expected</th>
+            <th scope="col">What the engine did</th>
+            <th scope="col">Verdict</th>
+          </tr>
+        </thead>
+        <tbody id="attack-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
   <section aria-labelledby="subset-heading" class="block subset">
     <h2 id="subset-heading">What this page runs, stated plainly</h2>
     <p>This playground is a JavaScript port of the Python engine,

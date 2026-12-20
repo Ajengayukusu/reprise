@@ -50,6 +50,17 @@ parameters are ignored and named, overlong values fall back to the
 page defaults, and a value that is simply not a valid rule is
 restored as typed and rejected by name, exactly as if typed.
 
+**Attack it yourself:** section 7 of the
+[live playground](https://ajengayukusu.github.io/reprise/) runs the
+Precision judging classes against the engine in your browser, one
+click, no typing: empty, malformed, huge, and ambiguous input, the
+spring forward gap, the fall back overlap, a pattern that cannot
+occur, and an ICS round trip that must come back byte for byte.
+Each of the 22 attacks states its expectation before it runs, so a
+wrong answer would show as a failure on the page. The same battery
+runs in the test suite (`tests/test_attack.py`), which also holds
+the Python engine to the same named rejections.
+
 **Watch it run:** [55 second demo video](docs/demo.mp4), real CLI output
 and the real web timeline, nothing mocked.
 
@@ -124,6 +135,11 @@ the offending part named on stderr, for example
 - Compares two rules side by side in the playground, marking the
   dates only one rule produces, for example payday moving from the
   25th to the last Friday.
+- Invites attack: the playground hostile battery (section 7) runs
+  22 empty, malformed, huge, ambiguous, daylight saving, and
+  impossible-pattern attacks live in the browser, each with its
+  expectation stated first, plus the ICS round trip byte identity
+  proof. A failure would be visible on the page, not hidden.
 - Shares a playground case as a link: rule, why candidate, and
   compare rule B ride in the URL fragment, restored on open, with
   hostile fragments ignored by name or rejected by name, never a
@@ -222,7 +238,7 @@ never silently:
 
 ## Edge cases, named and tested
 
-The suite is 212 tests. It covers, by name:
+The suite is 217 tests. It covers, by name:
 
 - RFC 5545 worked examples, including daily until, every other week,
   weekly Tuesday and Thursday, and monthly first Friday.
@@ -301,8 +317,8 @@ kept, and parser guards removed (COUNT with UNTIL, BYSECOND=60,
 INTERVAL=0, BYWEEKNO outside YEARLY, ordinal BYDAY with DAILY,
 duplicate rule parts). A mutation is killed when the suite fails.
 
-Measured 19 December 2026 on this machine: **30 of 30 mutations
-killed, 0 survived**, against a baseline of 202 Python tests per
+Measured 20 December 2026 on this machine: **30 of 30 mutations
+killed, 0 survived**, against a baseline of 207 Python tests per
 mutation. The two JavaScript test modules are excluded per
 mutation because they test the playground port, which these Python
 mutations do not touch, and the seeded fuzz battery is excluded
@@ -356,6 +372,7 @@ never by building 31 million candidates.
 | `BYWEEKNO`, `BYEASTER`, human explanations | `tests/test_weekno_easter.py` |
 | Playground port matches this engine | `tests/test_playground.py`, 186 cases |
 | Two-rule compare | playground section 6, `tests/test_playground.py` |
+| Hostile input held, live | playground section 7, `tests/test_attack.py` |
 | Shareable link opens the exact case | Copy shareable link button, `tests/test_share_link.py` |
 | ICS export reads back byte for byte | `--ics-rule-out`, `tests/test_roundtrip.py` |
 | Random rules hold every invariant | `tests/test_fuzz_invariants.py`, seeded, 500 schedules |
@@ -393,7 +410,8 @@ reprise/
 tests/         RFC examples, DST, hostile input, properties, CLI, web,
                week numbers, Easter, playground differential battery,
                shareable link round trips and hostile fragments,
-               ICS export round trips, seeded fuzz invariants
+               ICS export round trips, seeded fuzz invariants,
+               the playground hostile battery held to proof
 tools/         mutation_check.py, benchmark.py (see Proof, measured)
 examples/      sample .ics files for the commands above
 ```

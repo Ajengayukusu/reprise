@@ -347,3 +347,10 @@ h2 {
   font-weight: 600;
 }
 .compare-table .compare-both td { background: var(--kept-bg); }
+
+.attack-table .attack-input, .attack-table .attack-actual {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+#attack-summary { margin-top: 1rem; }
