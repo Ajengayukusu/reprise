@@ -12,7 +12,8 @@ from pathlib import Path
 from .engine import conflicts, expand, explain_candidate, next_after
 from .errors import RepriseError
 from .ics import schedule_to_ics
-from .parser import build_schedule, parse_datetime_value, parse_ics
+from .parser import (build_schedule, parse_datetime_value, parse_ics,
+                     parse_ics_events)
 
 EXAMPLE = (
     "example: python3 -m reprise expand --dtstart 20261219T090000 "
@@ -101,8 +102,9 @@ def _schedule_args(cmd) -> None:
                      help="excluded date-time, repeatable")
     cmd.add_argument("--rdate", action="append", default=[],
                      help="added date-time, repeatable")
-    cmd.add_argument("--ics", help="read one VEVENT from this .ics file, "
-                                   "or - for stdin")
+    cmd.add_argument("--ics", help="read VEVENTs from this .ics file, "
+                                   "or - for stdin; expand prints each "
+                                   "event under its SUMMARY name")
 
 
 def _schedule_from(args):
@@ -141,6 +143,16 @@ def _read_file(path: str) -> str:
 
 
 def _cmd_expand(args) -> int:
+    if getattr(args, "ics", None):
+        if args.dtstart or args.rrule or args.tz or args.exdate \
+                or args.rdate:
+            raise RepriseError(
+                "--ics cannot be combined with --dtstart, --rrule, "
+                "--tz, --exdate, or --rdate", part="arguments")
+        text = sys.stdin.read() if args.ics == "-" else _read_file(args.ics)
+        events = parse_ics_events(text)
+        if len(events) > 1:
+            return _cmd_expand_events(args, events)
     schedule = _schedule_from(args)
     result = expand(schedule, limit=args.limit,
                     trace_limit=args.trace_limit if args.explain else 0)
@@ -177,6 +189,68 @@ def _cmd_expand(args) -> int:
     return 0
 
 
+def _cmd_expand_events(args, events) -> int:
+    if args.ics_rule_out:
+        raise RepriseError(
+            "--ics-rule-out writes one schedule; this file holds "
+            f"{len(events)} events, split it or drop the flag",
+            part="ics-rule-out")
+    results = []
+    for summary, schedule in events:
+        result = expand(schedule, limit=args.limit,
+                        trace_limit=args.trace_limit
+                        if args.explain else 0)
+        results.append((summary, schedule, result))
+    if args.ics_out:
+        lines = ["BEGIN:VCALENDAR", "VERSION:2.0",
+                 "PRODID:-//Reprise//Occurrences//EN"]
+        for summary, schedule, result in results:
+            for occurrence in result.occurrences:
+                lines += _occurrence_lines(occurrence, summary, schedule)
+        lines.append("END:VCALENDAR")
+        _write_text(args.ics_out, "\r\n".join(lines) + "\r\n",
+                    part="ics-out")
+    if args.json:
+        payload = {"events": []}
+        for summary, schedule, result in results:
+            entry = result.to_dict()
+            entry["summary"] = summary
+            entry["rule"] = schedule.rule.describe()
+            entry["dtstart"] = schedule.dtstart.isoformat()
+            entry["tzid"] = schedule.tzid
+            payload["events"].append(entry)
+        print(json.dumps(payload, indent=2))
+        return 0
+    for index, (summary, schedule, result) in enumerate(results, 1):
+        if index > 1:
+            print()
+        print(f"Event {index} of {len(results)}: "
+              f"{summary or '(no SUMMARY)'}")
+        for occurrence in result.occurrences:
+            notes = (f"  ({'; '.join(occurrence.notes)})"
+                     if occurrence.notes else "")
+            print(f"{occurrence.start.isoformat()}  "
+                  f"{occurrence.source}{notes}")
+        if result.end_reason == "limit":
+            print(f"... stopped at --limit {args.limit}, more "
+                  "occurrences exist", file=sys.stderr)
+        elif result.end_reason == "no_occurrence":
+            print("... no occurrence found: the pattern cannot occur "
+                  "on the INTERVAL grid, stopped scanning",
+                  file=sys.stderr)
+        if args.explain:
+            print("\nTrace, why each candidate was accepted or "
+                  "rejected:")
+            for entry in result.trace:
+                mark = "keep" if entry.status == "accepted" else "drop"
+                print(f"  {mark}  {entry.candidate}  "
+                      f"[{entry.reason}] {entry.detail}")
+            if result.trace_truncated:
+                print("  ... trace truncated, raise it with "
+                      "--trace-limit", file=sys.stderr)
+    return 0
+
+
 def _cmd_why(args) -> int:
     schedule = _schedule_from(args)
     candidate = parse_datetime_value(args.date, part="date")
@@ -195,23 +269,36 @@ def _cmd_why(args) -> int:
     return 0
 
 
+_occurrence_counter = [0]
+
+
+def _occurrence_lines(occurrence, summary=None, schedule=None) -> list:
+    from datetime import timezone
+
+    _occurrence_counter[0] += 1
+    number = _occurrence_counter[0]
+    start = occurrence.start
+    if schedule is not None and schedule.tzid:
+        stamp = f"DTSTART;TZID={schedule.tzid}:" \
+            + start.strftime("%Y%m%dT%H%M%S")
+    elif start.tzinfo is not None:
+        stamp = "DTSTART:" + start.astimezone(
+            timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    elif schedule is not None and schedule.is_date:
+        stamp = "DTSTART;VALUE=DATE:" + start.strftime("%Y%m%d")
+    else:
+        stamp = "DTSTART:" + start.strftime("%Y%m%dT%H%M%S")
+    name = summary or "Reprise occurrence"
+    return ["BEGIN:VEVENT", f"UID:reprise-{number}@reprise.local",
+            stamp, f"SUMMARY:{name} ({occurrence.source})",
+            "END:VEVENT"]
+
+
 def _write_ics(path: str, schedule, result) -> None:
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0",
              "PRODID:-//Reprise//Occurrences//EN"]
-    for number, occurrence in enumerate(result.occurrences, start=1):
-        start = occurrence.start
-        if schedule.tzid:
-            stamp = f"DTSTART;TZID={schedule.tzid}:" \
-                + start.strftime("%Y%m%dT%H%M%S")
-        elif start.tzinfo is not None:
-            stamp = "DTSTART:" + start.strftime("%Y%m%dT%H%M%SZ")
-        elif schedule.is_date:
-            stamp = "DTSTART;VALUE=DATE:" + start.strftime("%Y%m%d")
-        else:
-            stamp = "DTSTART:" + start.strftime("%Y%m%dT%H%M%S")
-        lines += ["BEGIN:VEVENT", f"UID:reprise-{number}@reprise.local",
-                  stamp, f"SUMMARY:Reprise occurrence ({occurrence.source})",
-                  "END:VEVENT"]
+    for occurrence in result.occurrences:
+        lines += _occurrence_lines(occurrence, schedule=schedule)
     lines.append("END:VCALENDAR")
     _write_text(path, "\r\n".join(lines) + "\r\n", part="ics-out")
 

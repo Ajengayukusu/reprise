@@ -152,12 +152,15 @@ class HostileIcs(unittest.TestCase):
             with self.assertRaises(RepriseError):
                 parse_ics(text)
 
-    def test_two_events_refused_by_name(self):
+    def test_two_events_refused_by_name_in_single_entry_point(self):
+        # parse_ics is the exactly-one entry point; multi-event
+        # files expand per event through parse_ics_events and the
+        # expand command, never silently merged into one schedule.
         event = ("BEGIN:VEVENT\nDTSTART:20261219T090000\n"
                  "RRULE:FREQ=DAILY;COUNT=2\nEND:VEVENT\n")
         with self.assertRaises(RepriseError) as caught:
             parse_ics(event + event)
-        self.assertIn("one event at a time", str(caught.exception))
+        self.assertIn("parse_ics_events", str(caught.exception))
 
     def test_folded_lines_and_params(self):
         text = (

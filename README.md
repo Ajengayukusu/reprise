@@ -31,12 +31,18 @@ package or a system zoneinfo database.
 **Try it in your browser:** [live playground](https://ajengayukusu.github.io/reprise/),
 no install and no server. It runs the engine in JavaScript (every
 frequency YEARLY to SECONDLY, `BYWEEKNO`, `BYYEARDAY`, `BYEASTER`,
-`EXDATE`, `RDATE`, one-VEVENT `.ics` input, and a two-rule compare
+`EXDATE`, `RDATE`, multi-VEVENT `.ics` input with each event
+expanded under its own SUMMARY name, and a two-rule compare
 view), proven against the Python engine by a 186 case differential
 battery in `tests/test_playground.py` that requires identical
-occurrences, verdicts, and human explanations. The playground covers
-years 1900 to 2200; outside that it rejects by name and the CLI here
-covers the full range.
+occurrences, verdicts, and human explanations. Floating, DATE,
+and UTC years run 1 to 9999 in the playground, the full range.
+Named-zone years run 1900 to 2200 there, rejected by name
+outside that for a stated reason: historical offsets carry
+second precision in the IANA database (New York was -04:56:02
+in 1850) that the browser Intl API reports only to the minute,
+so a browser answer would differ from this engine by seconds.
+The CLI here covers zoned years in full.
 
 Every playground case is a shareable link. The address bar updates
 as you type, and the Copy shareable link button copies a URL whose
@@ -56,12 +62,12 @@ Precision judging classes against the engine in your browser, one
 click, no typing: empty, malformed, huge, and ambiguous input, the
 spring forward gap, the fall back overlap, a pattern that cannot
 occur, and an ICS round trip that must come back byte for byte.
-Each of the 22 attacks states its expectation before it runs, so a
+Each of the 39 attacks states its expectation before it runs, so a
 wrong answer would show as a failure on the page. The same battery
 runs in the test suite (`tests/test_attack.py`), which also holds
 the Python engine to the same named rejections.
 
-**Watch it run:** [55 second demo video](docs/demo.mp4), real CLI output
+**Watch it run:** [76 second demo video](docs/demo.mp4), real CLI output
 and the real web timeline, nothing mocked.
 
 ## Run it in one minute
@@ -120,8 +126,12 @@ the offending part named on stderr, for example
   changes while its UTC instant moves.
 - Applies `EXDATE` (exclusions win, and a removed instance is not replaced
   to refill `COUNT`) and `RDATE` (additions merge in, duplicates kept once).
-- Reads one `VEVENT` from an `.ics` file, including folded lines and
-  `TZID` parameters.
+- Reads every `VEVENT` from an `.ics` file, including folded lines
+  and `TZID` parameters, expanding each event under its own
+  `SUMMARY` name (`parse_ics_events`, and the `expand` command
+  prints each event named; `parse_ics` remains the exactly-one
+  entry point and refuses multi-event files by name). One bad
+  event rejects the file with its event number named.
 - Explains itself: the trace names `BYDAY`, `BYMONTHDAY`, `BYSETPOS`
   with the candidate position, `INTERVAL` for whole skipped periods,
   `COUNT`, `UNTIL`, `EXDATE`, `DST_GAP`, and every other deciding part.
@@ -136,7 +146,7 @@ the offending part named on stderr, for example
   dates only one rule produces, for example payday moving from the
   25th to the last Friday.
 - Invites attack: the playground hostile battery (section 7) runs
-  22 empty, malformed, huge, ambiguous, daylight saving, and
+  39 empty, malformed, huge, ambiguous, daylight saving, and
   impossible-pattern attacks live in the browser, each with its
   expectation stated first, plus the ICS round trip byte identity
   proof. A failure would be visible on the page, not hidden.
@@ -210,21 +220,24 @@ never silently:
   starting on `WKST`. Ordinal `BYDAY` with `BYWEEKNO` is rejected,
   as the RFC requires. Week-year days spill into the neighbouring
   calendar years and are generated exactly once.
-- `BYEASTER` is not part of RFC 5545. It is the widely implemented
-  extension (python-dateutil) naming a day by offset from Western
-  Easter Sunday, so `BYEASTER=-2,0,1` is Good Friday, Easter Sunday,
-  and Easter Monday. Reprise supports it with `FREQ=YEARLY` only,
-  offsets -366 to 366, and declares it here rather than pretending
-  the RFC defines it.
+- `BYEASTER` is not part of RFC 5545. It is a declared extension
+  beyond RFC 5545, the widely implemented python-dateutil
+  extension naming a day by offset from Western Easter Sunday, so
+  `BYEASTER=-2,0,1` is Good Friday, Easter Sunday, and Easter
+  Monday. Reprise supports it with `FREQ=YEARLY` only, offsets
+  -366 to 366, and declares it here rather than pretending the
+  RFC defines it. Everything else in the rule surface above is
+  RFC 5545; `BYEASTER` is the single declared extension.
 - `BYYEARDAY` is supported with `FREQ=YEARLY` (expand) and with
   `HOURLY`, `MINUTELY`, and `SECONDLY` (limit). With `DAILY`, `WEEKLY`,
   or `MONTHLY` it is rejected, as RFC 5545 section 3.3.10 requires.
 - Ordinal `BYDAY` such as `2TU` requires `FREQ=MONTHLY` or `FREQ=YEARLY`.
 - `FREQ=HOURLY`, `MINUTELY`, and `SECONDLY` require a `DATE-TIME`
   `DTSTART`; a `DATE` start with a sub-daily frequency is rejected.
-- One `VEVENT` and one `RRULE` per expansion. Multiple events are refused
-  by name. `VTIMEZONE` blocks are not read; zone names come from the IANA
-  database through `zoneinfo`.
+- One `RRULE` per event, up to 50 events per `.ics` file, each
+  expanded separately under its `SUMMARY` name. `VTIMEZONE` blocks
+  are not read; zone names come from the IANA database through
+  `zoneinfo`.
 - Leap seconds are not supported; `BYSECOND=60` is rejected.
 - A `DTSTART` inside a daylight saving gap is treated as a generated
   instance and ignored, like any other generated gap time. An explicit
@@ -238,7 +251,7 @@ never silently:
 
 ## Edge cases, named and tested
 
-The suite is 217 tests. It covers, by name:
+The suite is 226 tests. It covers, by name:
 
 - RFC 5545 worked examples, including daily until, every other week,
   weekly Tuesday and Thursday, and monthly first Friday.
@@ -286,6 +299,13 @@ The suite is 217 tests. It covers, by name:
   (query strings, wrong methods, wrong content type, giant integers),
   and the `why` verdicts for kept, skipped-period, count-exhausted,
   gap, excluded, and wrong-hour dates.
+- Multi-event `.ics` files expanding each event under its
+  `SUMMARY` name in the engine, the CLI, and the playground,
+  one bad event rejecting the file by event number, the stated
+  50 event cap, and floating years 1 and 9999 in the playground
+  with named-zone years outside 1900 to 2200 refused by name
+  for the Intl offset precision reason stated above
+  (`tests/test_multi_event_years.py`).
 - Shareable link round trips and hostile fragments: unknown,
   repeated, malformed, and overlong parameters, control characters,
   markup as inert text, floating zone carried explicitly, and the
@@ -318,7 +338,7 @@ INTERVAL=0, BYWEEKNO outside YEARLY, ordinal BYDAY with DAILY,
 duplicate rule parts). A mutation is killed when the suite fails.
 
 Measured 20 December 2026 on this machine: **30 of 30 mutations
-killed, 0 survived**, against a baseline of 207 Python tests per
+killed, 0 survived**, against a baseline of 216 Python tests per
 mutation. The two JavaScript test modules are excluded per
 mutation because they test the playground port, which these Python
 mutations do not touch, and the seeded fuzz battery is excluded
@@ -372,7 +392,9 @@ never by building 31 million candidates.
 | `BYWEEKNO`, `BYEASTER`, human explanations | `tests/test_weekno_easter.py` |
 | Playground port matches this engine | `tests/test_playground.py`, 186 cases |
 | Two-rule compare | playground section 6, `tests/test_playground.py` |
-| Hostile input held, live | playground section 7, `tests/test_attack.py` |
+| Hostile input held, live | playground section 7, 39 attacks, `tests/test_attack.py` |
+| Several events, each named | `parse_ics_events`, playground .ics box, `tests/test_multi_event_years.py` |
+| Floating years 1 to 9999 in the playground | section 7 year attacks, `tests/test_multi_event_years.py` |
 | Shareable link opens the exact case | Copy shareable link button, `tests/test_share_link.py` |
 | ICS export reads back byte for byte | `--ics-rule-out`, `tests/test_roundtrip.py` |
 | Random rules hold every invariant | `tests/test_fuzz_invariants.py`, seeded, 500 schedules |

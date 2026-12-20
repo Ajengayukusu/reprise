@@ -20,7 +20,7 @@
     <p class="masthead-links">
       <a href="https://github.com/Ajengayukusu/reprise">Source and full engine on GitHub</a>
       <span aria-hidden="true">/</span>
-      <a href="demo.mp4">55 second demo video</a>
+      <a href="demo.mp4">76 second demo video</a>
     </p>
   </div>
 </header>
@@ -76,11 +76,12 @@
           <p class="hint">Comma separated additions, merged in.</p>
         </div>
         <div class="field field-wide">
-          <label for="ics">Or paste one .ics event, optional</label>
+          <label for="ics">Or paste an .ics file, optional, several events welcome</label>
           <textarea id="ics" name="ics" rows="4" spellcheck="false"
             placeholder="BEGIN:VEVENT&#10;DTSTART;TZID=Asia/Jakarta:20260130T090000&#10;RRULE:FREQ=MONTHLY;BYDAY=-1FR;COUNT=4&#10;END:VEVENT"></textarea>
-          <p class="hint">When filled, the .ics event is expanded
-          instead of the fields above.</p>
+          <p class="hint">When filled, the .ics file is expanded
+          instead of the fields above. Several VEVENTs each expand
+          under their own SUMMARY name.</p>
         </div>
       </div>
       <button id="run" type="submit" class="run">Expand rule</button>
@@ -230,19 +231,27 @@
     including ordinals such as <code>-1FR</code>, <code>BYSETPOS</code>,
     <code>BYHOUR</code>, <code>BYMINUTE</code>, <code>BYSECOND</code>,
     <code>WKST</code>, <code>EXDATE</code>, <code>RDATE</code>, and
-    one-VEVENT <code>.ics</code> input, in the time zones listed
-    above, years 1900 to 2200. A differential test in the repository
+    multi-VEVENT <code>.ics</code> input (each event expanded
+    under its own SUMMARY name), in the time zones listed above.
+    Floating, DATE, and UTC years run 1 to 9999, the full range;
+    named-zone years run 1900 to 2200. A differential test in the repository
     (<code>tests/test_playground.py</code>) runs this exact code
     against the Python engine on 186 cases, expansions, why
     verdicts with their human explanations, named rejections, and
     rule comparisons, and requires identical answers.</p>
-    <p>Outside that, years beyond 1900 to 2200, multiple VEVENT or
-    RRULE lines, <code>RECURRENCE-ID</code>, and <code>EXRULE</code>
-    are rejected by name on this page rather than answered
-    approximately. The Python engine in the
+    <p>Named-zone years outside 1900 to 2200 are rejected by name
+    on this page, for a stated reason: historical offsets carry
+    second precision in the IANA database (New York was
+    -04:56:02 in 1850) that the browser Intl API reports only to
+    the minute, so a browser answer there would differ from the
+    Python engine by seconds. Floating and UTC years have no such
+    limit and run 1 to 9999 here. Multiple RRULE lines in one
+    event, <code>RECURRENCE-ID</code>, and <code>EXRULE</code> are
+    likewise rejected by name rather than answered approximately.
+    The Python engine in the
     <a href="https://github.com/Ajengayukusu/reprise">repository</a>
-    covers the full year range, standard library only, with the
-    test suite as proof.</p>
+    covers zoned years in full through the system IANA database,
+    standard library only, with the test suite as proof.</p>
     <p>Shareable links carry the case in the URL fragment, the part
     after the #, which browsers never send to a server. Unknown or
     overlong link values are ignored and named on the page, and a

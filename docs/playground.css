@@ -354,3 +354,9 @@ h2 {
   overflow-wrap: anywhere;
 }
 #attack-summary { margin-top: 1rem; }
+
+.occ-event {
+  font-weight: 700;
+  margin-top: 1.1rem;
+  list-style: none;
+}

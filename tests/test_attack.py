@@ -49,6 +49,21 @@ REJECTIONS = [
      "BYSECOND"),
     ("2026-01-01T09:00", None, "FREQ=DAILY;INTERVAL=0;COUNT=3",
      "INTERVAL"),
+    ("2026-01-01T09:00", None, "FREQ=MONTHLY;BYDAY=54MO;COUNT=3",
+     "BYDAY"),
+    ("2026-01-01T09:00", None, "FREQ=MONTHLY;BYDAY=0MO;COUNT=3",
+     "BYDAY"),
+    ("2026-01-01T09:00", None,
+     "FREQ=DAILY;INTERVAL=999999999;COUNT=3", "INTERVAL"),
+    ("2026-01-01T09:00", None, "FREQ=DAILY;INTERVAL=-2;COUNT=3",
+     "INTERVAL"),
+    ("2026-01-01T09:00", None, "FREQ=DAILY;COUNT=-3", "COUNT"),
+    ("2026-01-01T09:00", None, "FREQ=DAILY;BYMONTHDAY=-32;COUNT=3",
+     "BYMONTHDAY"),
+    ("2026-01-01T09:00", None, "FREQ=DAILY;COUNT=3\x00", "COUNT"),
+    ("2026-01-01T09:00", None, "FREQ=DAILY;COUNT=\u0663", "COUNT"),
+    ("2026-01-01T09:00", None, "FREQ=YEARLY;BYEASTER=367;COUNT=2",
+     "BYEASTER"),
 ]
 
 
@@ -70,7 +85,7 @@ class AttackBattery(unittest.TestCase):
 
     def test_every_attack_holds_in_the_browser_engine(self):
         battery = self.output["battery"]
-        self.assertEqual(battery["total"], 22)
+        self.assertEqual(battery["total"], 39)
         failures = [row for row in battery["rows"] if not row["pass"]]
         self.assertEqual(failures, [])
         self.assertEqual(battery["passed"], battery["total"])

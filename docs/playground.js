@@ -7,11 +7,18 @@
  * COUNT, UNTIL, BYMONTH, BYWEEKNO, BYYEARDAY, BYEASTER (a declared
  * extension, not RFC 5545), BYMONTHDAY, BYDAY (including ordinals
  * such as 2TU and -1FR), BYSETPOS, BYHOUR, BYMINUTE, BYSECOND,
- * WKST, EXDATE, RDATE, and one-VEVENT .ics input. Time zones come
- * from Intl. Years 1900 to 2200.
+ * WKST, EXDATE, RDATE, and multi-VEVENT .ics input, each event
+ * expanded under its own SUMMARY name. Time zones come from Intl.
+ * Floating, DATE, and UTC years run 1 to 9999, the full range.
+ * Named-zone years run 1900 to 2200: outside that, historical
+ * offsets carry second precision in the IANA database (New York
+ * was -04:56:02 in 1850) that Intl reports only to the minute, so
+ * the browser answer would differ from the Python engine by
+ * seconds and is rejected by name instead of approximated.
  *
- * Outside this subset (years outside 1900 to 2200, multiple VEVENT
- * or RRULE lines, RECURRENCE-ID, EXRULE) is rejected by name with
+ * Outside this subset (named-zone years outside 1900 to 2200,
+ * multiple RRULE lines in one event, RECURRENCE-ID, EXRULE) is
+ * rejected by name with
  * a pointer to the Python CLI, never answered approximately.
  * tests/test_playground.py proves this port against the Python
  * engine on a differential battery of expansions and why verdicts.
@@ -26,8 +33,10 @@ const KNOWN_PARTS = new Set([
   "BYMONTHDAY", "BYDAY", "BYSETPOS", "BYHOUR", "BYMINUTE", "BYSECOND",
   "WKST", "BYWEEKNO", "BYEASTER",
 ]);
-const MIN_YEAR = 1900;
-const MAX_YEAR = 2200;
+const MIN_YEAR = 1;
+const MAX_YEAR = 9999;
+const ZONED_MIN_YEAR = 1900;
+const ZONED_MAX_YEAR = 2200;
 const MAX_PERIODS = 250000;
 
 class PlaygroundError extends Error {
@@ -175,8 +184,7 @@ function makeDate(year, month, day, part) {
     fail(part, "impossible date: " + year + "-" + month + "-" + day);
   }
   if (year < MIN_YEAR || year > MAX_YEAR) {
-    outsideSubset(part, "year " + year +
-      " (the playground covers " + MIN_YEAR + " to " + MAX_YEAR + ")");
+    fail(part, "year " + year + " is outside 1 to 9999");
   }
   return { year, month, day };
 }
@@ -389,6 +397,17 @@ function parseRRule(text) {
   };
 }
 
+function checkZonedYear(wall, part, zone) {
+  if (!zone || zone === "UTC") return;
+  const year = splitWall(wall).year;
+  if (year < ZONED_MIN_YEAR || year > ZONED_MAX_YEAR) {
+    outsideSubset(part, "year " + year + " in zone " + zone +
+      " (named-zone years run " + ZONED_MIN_YEAR + " to " +
+      ZONED_MAX_YEAR + " here, because Intl reports historical " +
+      "offsets only to the minute while the IANA database " +
+      "carries seconds; floating and UTC years run 1 to 9999)");
+  }
+}
 function buildSchedule(dtstartText, rruleText, tzid, extras) {
   const rule = parseRRule(rruleText);
   const start = parseDateTimeValue(dtstartText, "DTSTART");
@@ -413,6 +432,7 @@ function buildSchedule(dtstartText, rruleText, tzid, extras) {
   } else if (zone && start.offset !== null) {
     fail("TZID", "DTSTART cannot carry both TZID and a UTC offset");
   }
+  checkZonedYear(start.wall, "DTSTART", zone);
   let startWall = start.wall;
   if (!start.isDate && start.offset !== null) {
     // An offset DTSTART is an instant; the recurrence runs in UTC.
@@ -420,6 +440,7 @@ function buildSchedule(dtstartText, rruleText, tzid, extras) {
     zone = "UTC";
   }
   const aware = zone !== null;
+  if (rule.until) checkZonedYear(rule.until.wall, "UNTIL", zone);
   if (rule.until) {
     const until = rule.until;
     if (start.isDate) {
@@ -486,6 +507,7 @@ function coerceMoment(item, part, isDate, zone, awareStart) {
     } catch (err) {
       fail("TZID", "unknown time zone '" + ownTzid + "'");
     }
+    checkZonedYear(value.wall, part, ownTzid);
     const local = localize(ownTzid, value.wall);
     return { comparable: value.wall - local.offset, wall: value.wall,
       offset: local.offset, tzid: ownTzid };
@@ -502,6 +524,7 @@ function coerceMoment(item, part, isDate, zone, awareStart) {
     return { comparable: value.wall - value.offset,
       wall: value.wall - value.offset, offset: 0, tzid: "UTC" };
   }
+  checkZonedYear(value.wall, part, zone);
   return { comparable: null, wall: value.wall, offset: null };
 }
 function untilComparable(schedule) {
@@ -1485,6 +1508,7 @@ function candidatePosition(schedule, wall) {
 function explainCandidate(schedule, candidateText) {
   const rule = schedule.rule;
   const candidate = parseDateTimeValue(candidateText, "candidate");
+  checkZonedYear(candidate.wall, "candidate", schedule.tzid);
   let wall = candidate.wall;
   if (candidate.offset !== null) {
     if (schedule.tzid && schedule.tzid !== "UTC") {
@@ -1612,10 +1636,21 @@ function explainCandidate(schedule, candidateText) {
 }
 
 
-/* One-VEVENT .ics input, mirroring parser.parse_ics: descriptive
- * properties are ignored, anything that would change the set but
- * is outside the subset is rejected by name. */
+/* Multi-VEVENT .ics input, mirroring parser.parse_ics_events:
+ * each event is validated and expanded under its own SUMMARY
+ * name, descriptive properties are ignored, anything that would
+ * change a set but is outside the subset is rejected by name,
+ * with the event number named when the file holds several. */
 function parseIcs(text) {
+  const events = parseIcsEvents(text);
+  if (events.length > 1) {
+    fail("ICS", "found " + events.length + " VEVENTs; expand " +
+      "them one by one with parseIcsEvents, the page prints each " +
+      "event under its SUMMARY name");
+  }
+  return events[0].schedule;
+}
+function parseIcsEvents(text) {
   if (typeof text !== "string" || !text.trim()) {
     fail("ICS", "iCalendar input is empty");
   }
@@ -1670,11 +1705,26 @@ function parseIcs(text) {
   }
   if (current !== null) fail("ICS", "VEVENT is not closed with END:VEVENT");
   if (!events.length) fail("ICS", "no VEVENT found");
-  if (events.length > 1) {
+  if (events.length > 50) {
     fail("ICS", "found " + events.length +
-      " VEVENTs, Reprise expands one event at a time");
+      " VEVENTs, limit is 50");
   }
+  return events.map((eventLines, index) => {
+    try {
+      return parseOneEvent(eventLines);
+    } catch (err) {
+      if (events.length > 1 && err.part) {
+        fail(err.part, "event " + (index + 1) + " of " +
+          events.length + ": " + err.message.replace(
+            new RegExp("^" + err.part + ": "), ""));
+      }
+      throw err;
+    }
+  });
+}
+function parseOneEvent(eventLines) {
   let dtstart = null;
+  let summary = null;
   let tzid = null;
   let rrule = null;
   const exdates = [];
@@ -1715,7 +1765,7 @@ function parseIcs(text) {
         "only a date");
     }
   }
-  for (const line of events[0]) {
+  for (const line of eventLines) {
     const [name, params, value] = splitProperty(line);
     if (name === "DTSTART") {
       if (dtstart !== null) fail("DTSTART", "duplicate DTSTART");
@@ -1741,6 +1791,8 @@ function parseIcs(text) {
       for (const item of items) {
         target.push({ text: item, tzid: params.TZID || null });
       }
+    } else if (name === "SUMMARY") {
+      summary = value.trim() || summary;
     } else if (name === "STATUS" && value.toUpperCase() === "CANCELLED") {
       fail("STATUS", "this VEVENT is STATUS:CANCELLED, a cancelled " +
         "event has no occurrences to expand");
@@ -1753,7 +1805,8 @@ function parseIcs(text) {
   }
   if (dtstart === null) fail("DTSTART", "VEVENT has no DTSTART");
   if (rrule === null) fail("RRULE", "VEVENT has no RRULE");
-  return buildSchedule(dtstart, rrule, tzid, { exdates, rdates });
+  return { summary,
+    schedule: buildSchedule(dtstart, rrule, tzid, { exdates, rdates }) };
 }
 
 /* Public entry points used by the page and the differential test. */
@@ -1764,6 +1817,17 @@ function scheduleFromInput(input) {
     { exdates: input.exdates || [], rdates: input.rdates || [] });
 }
 function expandPlayground(input) {
+  if (input.ics) {
+    const events = parseIcsEvents(input.ics).map((event) => ({
+      summary: event.summary,
+      ...expandSchedule(event.schedule, { limit: input.limit || 60 }),
+    }));
+    if (events.length > 1) {
+      return { ...events[0], events,
+        occurrences: events.flatMap((event) => event.occurrences) };
+    }
+    return { ...events[0], events };
+  }
   return expandSchedule(scheduleFromInput(input),
     { limit: input.limit || 60 });
 }
@@ -2153,6 +2217,117 @@ const ATTACK_CASES = [
         exdates: ["2026-01-02T09:00"] },
       ["2026-01-01T09:00:00", "2026-01-03T09:00:00",
        "2026-01-04T09:00:00"]) },
+  { name: "BYSETPOS out of range",
+    attack: "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=99",
+    expected: "stops, reports no_occurrence, never invents a 99th weekday",
+    run: () => {
+      const result = expandPlayground({ dtstart: "2026-01-01T09:00",
+        rrule: "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=99;COUNT=3" });
+      return { pass: result.occurrences.length === 0 &&
+          result.endReason === "no_occurrence",
+        actual: "0 occurrences, end " + result.endReason };
+    } },
+  { name: "Ordinal BYDAY too large", attack: "FREQ=MONTHLY;BYDAY=54MO",
+    expected: "rejected, BYDAY named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=MONTHLY;BYDAY=54MO;COUNT=3" }, "BYDAY") },
+  { name: "Ordinal BYDAY zero", attack: "FREQ=MONTHLY;BYDAY=0MO",
+    expected: "rejected, BYDAY named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=MONTHLY;BYDAY=0MO;COUNT=3" }, "BYDAY") },
+  { name: "UNTIL before DTSTART",
+    attack: "starts Jan 10, UNTIL Jan 1",
+    expected: "empty series, end until, no crash, no backfill",
+    run: () => {
+      const result = expandPlayground({ dtstart: "2026-01-10T09:00",
+        rrule: "FREQ=DAILY;UNTIL=20260101T090000" });
+      return { pass: result.occurrences.length === 0 &&
+          result.endReason === "until",
+        actual: "0 occurrences, end " + result.endReason };
+    } },
+  { name: "Huge INTERVAL", attack: "FREQ=DAILY;INTERVAL=999999999",
+    expected: "rejected at the stated limit, INTERVAL named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;INTERVAL=999999999;COUNT=3" }, "INTERVAL") },
+  { name: "Negative INTERVAL", attack: "FREQ=DAILY;INTERVAL=-2",
+    expected: "rejected, INTERVAL named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;INTERVAL=-2;COUNT=3" }, "INTERVAL") },
+  { name: "Negative COUNT", attack: "FREQ=DAILY;COUNT=-3",
+    expected: "rejected, COUNT named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;COUNT=-3" }, "COUNT") },
+  { name: "Negative BYMONTHDAY out of range",
+    attack: "FREQ=DAILY;BYMONTHDAY=-32",
+    expected: "rejected, BYMONTHDAY named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;BYMONTHDAY=-32;COUNT=3" }, "BYMONTHDAY") },
+  { name: "NUL byte in rule", attack: "COUNT=3 followed by a NUL byte",
+    expected: "rejected, COUNT named, never truncated silently",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;COUNT=3\u0000" }, "COUNT") },
+  { name: "Unicode digit", attack: "COUNT written with an Arabic-Indic digit",
+    expected: "rejected, COUNT named, digits are ASCII only",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;COUNT=\u0663" }, "COUNT") },
+  { name: "EXDATE removes everything",
+    attack: "daily COUNT=3, exclude all three days",
+    expected: "empty series, COUNT not refilled",
+    run: () => attackOccurrences({ dtstart: "2026-01-01T09:00",
+        rrule: "FREQ=DAILY;COUNT=3",
+        exdates: ["2026-01-01T09:00", "2026-01-02T09:00",
+          "2026-01-03T09:00"] }, []) },
+  { name: "Duplicate RDATE kept once",
+    attack: "the same RDATE listed twice",
+    expected: "the added date appears exactly once",
+    run: () => attackOccurrences({ dtstart: "2026-01-01T09:00",
+        rrule: "FREQ=DAILY;COUNT=2",
+        rdates: ["2026-01-05T09:00", "2026-01-05T09:00"] },
+      ["2026-01-01T09:00:00", "2026-01-02T09:00:00",
+       "2026-01-05T09:00:00"]) },
+  { name: "Floating start, UTC RDATE",
+    attack: "floating DTSTART, RDATE ending in Z",
+    expected: "rejected, RDATE named, types must match",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=DAILY;COUNT=2",
+      rdates: ["2026-01-05T09:00Z"] }, "RDATE") },
+  { name: "Year 1, floating", attack: "DTSTART 0001-01-01, daily COUNT=2",
+    expected: "answered exactly, full year range",
+    run: () => attackOccurrences({ dtstart: "0001-01-01T09:00",
+        rrule: "FREQ=DAILY;COUNT=2" },
+      ["0001-01-01T09:00:00", "0001-01-02T09:00:00"]) },
+  { name: "Year 1850 in a named zone",
+    attack: "DTSTART 1850-06-15 America/New_York",
+    expected: "rejected by name here: Intl offsets lack the " +
+      "second precision the IANA database carries for 1850",
+    run: () => attackReject({ dtstart: "1850-06-15T09:00",
+      tzid: "America/New_York", rrule: "FREQ=DAILY;COUNT=2" },
+      "DTSTART") },
+  { name: "BYEASTER out of range", attack: "FREQ=YEARLY;BYEASTER=367",
+    expected: "rejected, BYEASTER named",
+    run: () => attackReject({ dtstart: "2026-01-01T09:00",
+      rrule: "FREQ=YEARLY;BYEASTER=367;COUNT=2" }, "BYEASTER") },
+  { name: "Two events, one file",
+    attack: "an .ics file holding Payday and Rent VEVENTs",
+    expected: "each event expanded under its own name",
+    run: () => {
+      const result = expandPlayground({ ics:
+        "BEGIN:VCALENDAR\n" +
+        "BEGIN:VEVENT\nSUMMARY:Payday\n" +
+        "DTSTART;TZID=Asia/Jakarta:20260130T090000\n" +
+        "RRULE:FREQ=MONTHLY;BYDAY=-1FR;COUNT=2\nEND:VEVENT\n" +
+        "BEGIN:VEVENT\nSUMMARY:Rent\n" +
+        "DTSTART:20260131T090000\n" +
+        "RRULE:FREQ=MONTHLY;COUNT=2\nEND:VEVENT\n" +
+        "END:VCALENDAR\n" });
+      const names = result.events.map((event) => event.summary);
+      const counts = result.events.map(
+        (event) => event.occurrences.length);
+      return { pass: names.join(",") === "Payday,Rent" &&
+          counts.join(",") === "2,2",
+        actual: names.join(" and ") + ", " +
+          counts.join(" and ") + " occurrences" };
+    } },
   { name: "ICS round trip, byte for byte",
     attack: "export a zoned schedule with EXDATE and RDATE, " +
       "read it back, export again",
@@ -2194,7 +2369,8 @@ if (typeof module !== "undefined" && module.exports) {
     comparePlayground, PlaygroundError,
     encodeShareState, decodeShareState, shareStateIssues,
     SHARE_DEFAULTS, SHARE_FIELDS,
-    scheduleToIcs, parseIcs, buildSchedule, runAttackBattery };
+    scheduleToIcs, parseIcs, parseIcsEvents, buildSchedule,
+    runAttackBattery };
 }
 
 /* Page wiring. Everything below runs only in a browser. */
@@ -2384,17 +2560,38 @@ if (typeof document !== "undefined") {
       no_occurrence: "the pattern cannot occur, stopped and said so",
       window_end: "stopped at the edge of the supported window",
     }[data.endReason] || data.endReason;
-    document.getElementById("summary").textContent =
-      data.occurrences.length + " occurrence" +
-      (data.occurrences.length === 1 ? "" : "s") +
-      (input.ics ? " from the .ics event"
-        : input.tzid ? " in " + input.tzid
-        : " floating local time") +
-      ". End: " + endText + "." +
-      (data.traceTruncated ? " Trace is capped at 500 candidates." : "");
+    const multi = data.events && data.events.length > 1;
+    document.getElementById("summary").textContent = multi
+      ? data.events.length + " events from the .ics file, " +
+        data.occurrences.length + " occurrences in total, each " +
+        "event expanded under its own name below. The trace and " +
+        "the why question use the first event, " +
+        (data.events[0].summary || "(no SUMMARY)") + "."
+      : data.occurrences.length + " occurrence" +
+        (data.occurrences.length === 1 ? "" : "s") +
+        (input.ics ? " from the .ics event"
+          : input.tzid ? " in " + input.tzid
+          : " floating local time") +
+        ". End: " + endText + "." +
+        (data.traceTruncated
+          ? " Trace is capped at 500 candidates." : "");
     document.getElementById("occ-empty").hidden =
       data.occurrences.length > 0;
-    data.occurrences.forEach((occurrence, index) => {
+    const groups = multi
+      ? data.events.map((event, index) => ({
+          title: "Event " + (index + 1) + " of " +
+            data.events.length + ": " +
+            (event.summary || "(no SUMMARY)"),
+          occurrences: event.occurrences }))
+      : [{ title: null, occurrences: data.occurrences }];
+    for (const group of groups) {
+      if (group.title) {
+        const header = document.createElement("li");
+        header.className = "occ-event";
+        header.textContent = group.title;
+        list.appendChild(header);
+      }
+      group.occurrences.forEach((occurrence, index) => {
       const item = document.createElement("li");
       const number = document.createElement("span");
       number.className = "occ-number";
@@ -2412,8 +2609,9 @@ if (typeof document !== "undefined") {
         noteEl.textContent = note;
         item.appendChild(noteEl);
       }
-      list.appendChild(item);
-    });
+        list.appendChild(item);
+      });
+    }
   }
   function renderStrip(data) {
     const strip = document.getElementById("strip");

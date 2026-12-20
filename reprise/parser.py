@@ -11,7 +11,7 @@ import re
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .errors import LimitError, ParseError, UnsupportedError
+from .errors import LimitError, ParseError, RepriseError, UnsupportedError
 from .model import WEEKDAYS, ByDay, Rule, Schedule
 
 MAX_RULE_CHARS = 10_000
@@ -467,13 +467,35 @@ def _coerce_moment(item, part: str, is_date: bool, tzid,
 
 
 def parse_ics(text: str) -> Schedule:
-    """Parse one VEVENT with DTSTART, one RRULE, and EXDATE or RDATE lines.
+    """Parse exactly one VEVENT. Multi-event files go through
+    parse_ics_events, which expands each event under its own name;
+    this entry point refuses them by name rather than silently
+    picking one."""
+    events = parse_ics_events(text)
+    if len(events) > 1:
+        raise UnsupportedError(
+            f"found {len(events)} VEVENTs; expand them one by one "
+            "with parse_ics_events, or run the expand command, "
+            "which prints each event under its SUMMARY name",
+            part="ICS",
+        )
+    return events[0][1]
 
-    Descriptive properties such as SUMMARY are ignored. Anything that
-    would change the recurrence set but is outside the declared subset
-    (a second VEVENT or RRULE, a cancelled event, RECURRENCE-ID, an
-    unknown parameter on a recurrence property) is rejected by name
-    instead of being merged or dropped quietly.
+
+MAX_ICS_EVENTS = 50
+
+
+def parse_ics_events(text: str) -> list:
+    """Parse every VEVENT, returning (summary, schedule) pairs.
+
+    Each event carries DTSTART, one RRULE, and EXDATE or RDATE
+    lines, and is validated on its own: one bad event rejects the
+    file with that event named, never merged or dropped quietly.
+    SUMMARY names the event (None when absent). Anything that would
+    change a recurrence set but is outside the declared subset (a
+    second RRULE in one event, a cancelled event, RECURRENCE-ID, an
+    unknown parameter on a recurrence property) is rejected by
+    name. At most MAX_ICS_EVENTS events, a stated bound.
     """
     if not isinstance(text, str) or not text.strip():
         raise ParseError("iCalendar input is empty", part="ICS")
@@ -514,18 +536,32 @@ def parse_ics(text: str) -> Schedule:
         raise ParseError("VEVENT is not closed with END:VEVENT", part="ICS")
     if not events:
         raise ParseError("no VEVENT found", part="ICS")
-    if len(events) > 1:
-        raise UnsupportedError(
-            f"found {len(events)} VEVENTs, Reprise expands one event at a time",
+    if len(events) > MAX_ICS_EVENTS:
+        raise LimitError(
+            f"found {len(events)} VEVENTs, limit is {MAX_ICS_EVENTS}",
             part="ICS",
         )
+    parsed = []
+    for index, event_lines in enumerate(events, start=1):
+        try:
+            parsed.append(_parse_one_event(event_lines))
+        except RepriseError as exc:
+            if len(events) > 1:
+                raise type(exc)(
+                    f"event {index} of {len(events)}: {exc}",
+                    part=exc.part) from exc
+            raise
+    return parsed
 
+
+def _parse_one_event(event_lines) -> tuple:
     dtstart = None
+    summary = None
     tzid = None
     rrule = None
     exdates: list = []
     rdates: list = []
-    for line in events[0]:
+    for line in event_lines:
         name, params, value = _split_property(line)
         if name == "DTSTART":
             if dtstart is not None:
@@ -551,6 +587,8 @@ def parse_ics(text: str) -> Schedule:
                     f"{name} has an empty value in its list", part=name)
             target = exdates if name == "EXDATE" else rdates
             target.extend((item, params.get("TZID")) for item in items)
+        elif name == "SUMMARY":
+            summary = value.strip() or summary
         elif name == "STATUS" and value.upper() == "CANCELLED":
             raise UnsupportedError(
                 "this VEVENT is STATUS:CANCELLED, a cancelled event has "
@@ -567,8 +605,9 @@ def parse_ics(text: str) -> Schedule:
         raise ParseError("VEVENT has no DTSTART", part="DTSTART")
     if rrule is None:
         raise ParseError("VEVENT has no RRULE", part="RRULE")
-    return build_schedule(dtstart, rrule, tzid=tzid,
-                          exdate_texts=exdates, rdate_texts=rdates)
+    return summary, build_schedule(dtstart, rrule, tzid=tzid,
+                                   exdate_texts=exdates,
+                                   rdate_texts=rdates)
 
 
 _CALENDAR_PROPS = {"VERSION", "PRODID", "CALSCALE", "METHOD", "X-WR-CALNAME",
