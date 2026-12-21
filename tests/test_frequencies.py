@@ -146,9 +146,8 @@ class CountUntilSubdaily(unittest.TestCase):
                              "FREQ=HOURLY;UNTIL=20261219T080000")
         self.assertEqual(got, [])
         self.assertEqual(result.end_reason, "until")
-        got, result = starts("20261219T090000", "FREQ=HOURLY;BYHOUR=9;COUNT=0")
-        self.assertEqual(got, [])
-        self.assertEqual(result.end_reason, "count")
+        with self.assertRaises(RepriseError):
+            build_schedule("20261219T090000", "FREQ=HOURLY;BYHOUR=9;COUNT=0")
 
     def test_exdate_does_not_refill_count(self):
         got, result = starts("20261219T090000",

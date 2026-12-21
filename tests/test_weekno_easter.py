@@ -11,7 +11,8 @@ for week 20, and published Western Easter Sundays (31 March 2024,
 import unittest
 from datetime import datetime
 
-from reprise.engine import easter_sunday, expand, explain_candidate
+from reprise.engine import (easter_sunday, expand,
+                            explain_candidate, next_after)
 from reprise.errors import RepriseError
 from reprise.parser import build_schedule, parse_rrule
 
@@ -186,6 +187,18 @@ class ByEaster(unittest.TestCase):
                                "2027-10-20", "2028-10-11"])
         self.assertEqual(result.generated, 4)
         self.assertEqual(len(got), len(set(got)))
+        # The duplicate arrives before the `after` moment here; it
+        # must not count toward COUNT twice, or next and why lose
+        # the real fourth instance.
+        schedule = build_schedule(
+            "20260101T090000",
+            "FREQ=YEARLY;BYEASTER=-179,178;COUNT=4")
+        found = next_after(schedule, datetime(2027, 10, 20, 9, 0))
+        self.assertEqual(found.start, datetime(2028, 10, 11, 9, 0))
+        answer = explain_candidate(schedule,
+                                   datetime(2028, 10, 11, 9, 0))
+        self.assertEqual(answer["status"], "accepted")
+        self.assertEqual(answer["instance"], 4)
 
     def test_describe_round_trip(self):
         rule = parse_rrule("FREQ=YEARLY;BYEASTER=-2,0,1;COUNT=3")
@@ -214,6 +227,31 @@ class HumanExplanation(unittest.TestCase):
             "20 February 2026 is dropped because the rule asks for "
             "the last Friday of the month, and 20 February 2026 is "
             "the third Friday of February.")
+
+        # YEARLY with no BYMONTH counts ordinals within the year.
+        schedule = build_schedule("2026-01-01T09:00",
+                                  "FREQ=YEARLY;BYDAY=-1FR;COUNT=2")
+        answer = explain_candidate(schedule, datetime(2026, 1, 30, 9))
+        self.assertEqual(
+            answer["explanation"],
+            "30 January 2026 is dropped because the rule asks for "
+            "the last Friday of the year, and 30 January 2026 is "
+            "the fifth Friday of 2026.")
+        twentieth = build_schedule("1997-01-01T09:00",
+                                   "FREQ=YEARLY;BYDAY=20MO;COUNT=3")
+        answer = explain_candidate(twentieth, datetime(1997, 5, 12, 9))
+        self.assertIn("the 20th Monday of the year",
+                      answer["explanation"])
+        self.assertIn("the 19th Monday of 1997",
+                      answer["explanation"])
+        # With BYMONTH the scope is the month again.
+        monthly_scope = build_schedule(
+            "2026-01-01T09:00",
+            "FREQ=YEARLY;BYMONTH=1;BYDAY=-1FR;COUNT=2")
+        answer = explain_candidate(monthly_scope,
+                                   datetime(2026, 1, 23, 9))
+        self.assertIn("the last Friday of the month",
+                      answer["explanation"])
 
     def test_kept_count_and_exdate_sentences(self):
         schedule = build_schedule("2026-01-30T09:00",

@@ -133,8 +133,10 @@ class HostileSchedules(unittest.TestCase):
         empty = build_schedule("20261219T090000",
                                "FREQ=DAILY;UNTIL=20261201T090000")
         self.assertEqual(expand(empty, limit=5).occurrences, [])
-        zero = build_schedule("20261219T090000", "FREQ=DAILY;COUNT=0")
-        self.assertEqual(expand(zero, limit=5).occurrences, [])
+        # COUNT is positive in RFC 5545; zero is rejected by name.
+        with self.assertRaises(RepriseError) as caught:
+            build_schedule("20261219T090000", "FREQ=DAILY;COUNT=0")
+        self.assertEqual(caught.exception.part, "COUNT")
 
     def test_byhour_needs_datetime_start(self):
         self.assert_schedule_rejected(
@@ -174,6 +176,29 @@ class HostileIcs(unittest.TestCase):
         result = expand(schedule)
         self.assertEqual(len(result.occurrences), 1)
         self.assertEqual(result.occurrences[0].start.day, 19)
+        # A Google or Outlook VTIMEZONE block, nested STANDARD and
+        # DAYLIGHT included, is skipped whole, not rejected.
+        with_vtimezone = (
+            "BEGIN:VCALENDAR\nBEGIN:VTIMEZONE\n"
+            "TZID:America/New_York\nBEGIN:DAYLIGHT\n"
+            "TZOFFSETFROM:-0500\nTZOFFSETTO:-0400\nTZNAME:EDT\n"
+            "DTSTART:19700308T020000\n"
+            "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\nEND:DAYLIGHT\n"
+            "BEGIN:STANDARD\nTZOFFSETFROM:-0400\n"
+            "TZOFFSETTO:-0500\nTZNAME:EST\n"
+            "DTSTART:19701101T020000\n"
+            "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\n"
+            "END:STANDARD\nEND:VTIMEZONE\nBEGIN:VEVENT\n"
+            "DTSTART;TZID=America/New_York:20260306T023000\n"
+            "RRULE:FREQ=DAILY;COUNT=4\nEND:VEVENT\n"
+            "END:VCALENDAR\n")
+        zoned = expand(parse_ics(with_vtimezone))
+        self.assertEqual(
+            [item.start.isoformat() for item in zoned.occurrences],
+            ["2026-03-06T02:30:00-05:00",
+             "2026-03-07T02:30:00-05:00",
+             "2026-03-09T02:30:00-04:00",
+             "2026-03-10T02:30:00-04:00"])
 
 
 class ParserFuzzer(unittest.TestCase):

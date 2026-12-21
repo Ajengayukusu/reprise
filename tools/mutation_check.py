@@ -148,18 +148,16 @@ MUTATIONS = [
      "            trace(candidate, \"rejected\", \"BEFORE_DTSTART\",\n",
      "candidates before DTSTART join the series"),
     ("duplicate-kept", "reprise/engine.py",
-     "            if comparable in generated_keys:\n",
-     "            if False and comparable in generated_keys:\n",
+     "        if comparable in generated_keys:\n",
+     "        if False and comparable in generated_keys:\n",
      "the same instant is generated twice"),
     ("next-after-inclusive", "reprise/engine.py",
      "        append = after is None or comparable > after_moment\n",
      "        append = after is None or comparable >= after_moment\n",
      "next_after returns the moment itself, not the next one"),
     ("conflicts-touching-overlap", "reprise/engine.py",
-     "            if _comparable(a.start) < _comparable(b.start) + span and \\\n"
-     "                    _comparable(b.start) < _comparable(a.start) + span:\n",
-     "            if _comparable(a.start) <= _comparable(b.start) + span and \\\n"
-     "                    _comparable(b.start) <= _comparable(a.start) + span:\n",
+     "        while index < len(right) and right_keys[index] < a_key + span:\n",
+     "        while index < len(right) and right_keys[index] <= a_key + span:\n",
      "back to back schedules count as overlapping"),
     ("monthly-default-day-first", "reprise/engine.py",
      "    if rule.freq == \"MONTHLY\" and not rule.byday "

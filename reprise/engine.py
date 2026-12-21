@@ -87,6 +87,7 @@ def expand(
 
     generated: list[Occurrence] = []
     generated_keys: set = set()
+    last_key_prune = None
     after_moment = _comparable(after) if after is not None else None
     # Overfetch by the number of exclusions so EXDATE cannot starve the
     # caller of the limit they asked for.
@@ -100,6 +101,7 @@ def expand(
         sub-daily walk so COUNT, UNTIL, DST gap, duplicate, and limit
         semantics cannot drift between frequencies.
         """
+        nonlocal last_key_prune
         if candidate < start_wall:
             trace(candidate, "rejected", "BEFORE_DTSTART",
                   "earlier than DTSTART, the recurrence set starts there")
@@ -123,17 +125,29 @@ def expand(
         if len(generated) >= effective_limit:
             result.truncated = True
             return True, "limit"
+        # Duplicates are checked whether or not the instant will be
+        # returned: two Easter years can name the same day, and a
+        # duplicate at or before `after` must not count toward
+        # COUNT a second time, or next_after and why would lose
+        # the real last instance. The key set is pruned to a
+        # window far wider than any duplicate can span (BYEASTER
+        # offsets reach 366 days either side of Easter, so a
+        # duplicate arrives within about 800 days), which keeps a
+        # far-future next_after walk from building an unbounded set.
+        if comparable in generated_keys:
+            trace(candidate, "rejected", "DUPLICATE",
+                  "same instant already generated, kept once")
+            return False, ""
+        generated_keys.add(comparable)
+        if len(generated_keys) > 20_000 and (
+                last_key_prune is None
+                or comparable - last_key_prune > timedelta(days=1)):
+            last_key_prune = comparable
+            horizon = comparable - timedelta(days=800)
+            generated_keys.intersection_update(
+                [key for key in generated_keys if key >= horizon])
         append = after is None or comparable > after_moment
         if append:
-            # Duplicate instants can only collide with an occurrence
-            # being returned; instances at or before `after` are
-            # counted for COUNT but need no key set, which keeps a
-            # far-future next_after walk from building one.
-            if comparable in generated_keys:
-                trace(candidate, "rejected", "DUPLICATE",
-                      "same instant already generated, kept once")
-                return False, ""
-            generated_keys.add(comparable)
             source = "DTSTART+RRULE" if candidate == start_wall else "RRULE"
             generated.append(Occurrence(moment, source, notes))
         result.generated += 1
@@ -275,9 +289,11 @@ def expand(
         result.truncated = True
     result.end_reason = end_reason
 
-    _note_dtstart(schedule, generated_keys, trace, after)
-    _apply_exdates_and_rdates(schedule, zone, generated, result, trace,
-                              after)
+    existing = _apply_exdates_and_rdates(
+        schedule, zone, generated, result, trace, after)
+    # DTSTART entering through RDATE is in the set, so it must not
+    # also carry a false DTSTART_NOT_MATCHING row.
+    _note_dtstart(schedule, generated_keys | existing, trace, after)
 
     generated.sort(key=lambda item: _comparable(item.start))
     if len(generated) > limit:
@@ -665,13 +681,25 @@ def next_after(schedule: Schedule, after: datetime) -> Occurrence | None:
     return None
 
 
+MAX_CONFLICTS = 100_000
+
+
 def conflicts(
     first: Schedule,
     second: Schedule,
     duration_minutes: int = 60,
     limit: int = 200,
 ) -> list[dict]:
-    """Overlapping occurrence pairs, each lasting duration_minutes."""
+    """Overlapping occurrence pairs, each lasting duration_minutes.
+
+    Both occurrence lists are sorted and the duration is fixed, so
+    a sliding window over the second list finds every pair in
+    linear time plus the pairs themselves, never the quadratic
+    cross product. The pair list itself is capped: more than
+    MAX_CONFLICTS overlapping pairs is rejected by name instead
+    of building an unbounded answer, so a SECONDLY pair with a
+    31 day duration fails fast and named, not slow and huge.
+    """
     if duration_minutes < 1 or duration_minutes > 60 * 24 * 31:
         raise ParseError("duration must be 1 minute to 31 days",
                          part="duration")
@@ -683,16 +711,30 @@ def conflicts(
     span = timedelta(minutes=duration_minutes)
     left = expand(first, limit=limit, trace_limit=0).occurrences
     right = expand(second, limit=limit, trace_limit=0).occurrences
+    right_keys = [_comparable(item.start) for item in right]
     found = []
+    window_start = 0
     for a in left:
-        for b in right:
-            if _comparable(a.start) < _comparable(b.start) + span and \
-                    _comparable(b.start) < _comparable(a.start) + span:
-                found.append({
-                    "first": a.start.isoformat(),
-                    "second": b.start.isoformat(),
-                    "duration_minutes": duration_minutes,
-                })
+        a_key = _comparable(a.start)
+        # A second occurrence ending at or before a starts cannot
+        # overlap a or any later first occurrence. Touching is
+        # not overlapping.
+        while window_start < len(right) and \
+                right_keys[window_start] + span <= a_key:
+            window_start += 1
+        index = window_start
+        while index < len(right) and right_keys[index] < a_key + span:
+            found.append({
+                "first": a.start.isoformat(),
+                "second": right[index].start.isoformat(),
+                "duration_minutes": duration_minutes,
+            })
+            if len(found) > MAX_CONFLICTS:
+                raise LimitError(
+                    f"more than {MAX_CONFLICTS} overlapping pairs, "
+                    "reduce --limit or --duration",
+                    part="conflicts")
+            index += 1
     return found
 
 
@@ -1075,6 +1117,7 @@ def _apply_exdates_and_rdates(schedule, zone, generated, result, trace, after=No
             generated.append(Occurrence(moment, "RDATE", notes))
         trace(value.replace(tzinfo=None), "accepted", "RDATE",
               "added by RDATE")
+    return existing
 
 
 # Plain human explanations --------------------------------------------------
@@ -1127,14 +1170,26 @@ def human_explanation(schedule: Schedule, candidate: datetime,
     verb = "is kept" if kept else "is dropped"
     if reason == "BYDAY" and rule.byday:
         wanted = _byday_wanted_text(schedule)
-        scope = "of the month" if rule.freq in ("MONTHLY", "YEARLY") \
-            and any(item.ordinal for item in rule.byday) else ""
-        position = (day.day - 1) // 7 + 1
+        if not any(item.ordinal for item in rule.byday):
+            scope = ""
+            position = (day.day - 1) // 7 + 1
+            where = _MONTH_NAMES[day.month - 1]
+        elif rule.freq == "YEARLY" and not rule.bymonth:
+            # An ordinal BYDAY in a YEARLY rule with no BYMONTH
+            # counts within the year, not the month: -1FR is the
+            # last Friday of the year, 20MO the twentieth Monday.
+            scope = "of the year"
+            position, _ = _ordinal_in_year(day)
+            where = str(day.year)
+        else:
+            scope = "of the month"
+            position = (day.day - 1) // 7 + 1
+            where = _MONTH_NAMES[day.month - 1]
         return (f"{when} {verb} because the rule asks for {wanted} "
                 f"{scope}, and {when} is the "
                 f"{_ordinal_word(position)} "
                 f"{_WEEKDAY_NAMES[day.weekday()]} of "
-                f"{_MONTH_NAMES[day.month - 1]}.").replace("  ", " ")
+                f"{where}.").replace("  ", " ")
     if reason == "BYWEEKNO" or (kept and rule.byweekno):
         year = _week_year_of(day, rule.wkst)
         number = _week_number(day, year, rule.wkst)

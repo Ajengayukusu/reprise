@@ -10,11 +10,13 @@
  * WKST, EXDATE, RDATE, and multi-VEVENT .ics input, each event
  * expanded under its own SUMMARY name. Time zones come from Intl.
  * Floating, DATE, and UTC years run 1 to 9999, the full range.
- * Named-zone years run 1900 to 2200: outside that, historical
- * offsets carry second precision in the IANA database (New York
- * was -04:56:02 in 1850) that Intl reports only to the minute, so
- * the browser answer would differ from the Python engine by
- * seconds and is rejected by name instead of approximated.
+ * Named-zone years run 1900 to 2200 and are rejected by name
+ * outside that. Even inside that range, historical offsets from
+ * the browser Intl data can differ from the IANA database by
+ * seconds (Europe/Amsterdam in 1920 is +01:19:32 in the IANA
+ * database, while some Intl data reports +01:00), so a named-zone
+ * answer here can differ from the Python CLI by seconds for
+ * historical dates, mostly before 1972. The CLI is exact.
  *
  * Outside this subset (named-zone years outside 1900 to 2200,
  * multiple RRULE lines in one event, RECURRENCE-ID, EXRULE) is
@@ -114,8 +116,12 @@ function formatWall(wall) {
 function formatOffset(offsetSeconds) {
   const sign = offsetSeconds < 0 ? "-" : "+";
   const abs = Math.abs(offsetSeconds);
-  return sign + pad(Math.floor(abs / 3600), 2) + ":" +
+  const base = sign + pad(Math.floor(abs / 3600), 2) + ":" +
     pad(Math.floor((abs % 3600) / 60), 2);
+  // Historical offsets can carry seconds, as in -00:44:30. Spell
+  // them, matching the Python engine, instead of truncating the
+  // offset to the minute in the printed occurrence.
+  return abs % 60 ? base + ":" + pad(abs % 60, 2) : base;
 }
 
 /* Time zones through Intl. The offset at a UTC instant is read by
@@ -340,6 +346,10 @@ function parseRRule(text) {
       fail("COUNT", "COUNT must be a whole number");
     }
     count = Number(raw.COUNT);
+    if (count < 1) {
+      fail("COUNT", "COUNT must be at least 1 " +
+        "(RFC 5545 section 3.3.10)");
+    }
     if (count > 1000000) fail("COUNT", "COUNT exceeds the limit 1000000");
   }
   const byday = "BYDAY" in raw ? parseByDay(raw.BYDAY) : [];
@@ -350,6 +360,11 @@ function parseRRule(text) {
   if ("BYYEARDAY" in raw && ["DAILY", "WEEKLY", "MONTHLY"].includes(freq)) {
     fail("BYYEARDAY", "BYYEARDAY must not be used with FREQ=" + freq +
       " (RFC 5545 section 3.3.10)");
+  }
+  if ("BYMONTHDAY" in raw && freq === "WEEKLY") {
+    fail("BYMONTHDAY", "BYMONTHDAY must not be used with " +
+      "FREQ=WEEKLY (RFC 5545 section 3.3.10 table marks it " +
+      "not applicable)");
   }
   if ("BYWEEKNO" in raw && freq !== "YEARLY") {
     fail("BYWEEKNO", "BYWEEKNO must not be used with FREQ=" + freq +
@@ -403,9 +418,11 @@ function checkZonedYear(wall, part, zone) {
   if (year < ZONED_MIN_YEAR || year > ZONED_MAX_YEAR) {
     outsideSubset(part, "year " + year + " in zone " + zone +
       " (named-zone years run " + ZONED_MIN_YEAR + " to " +
-      ZONED_MAX_YEAR + " here, because Intl reports historical " +
-      "offsets only to the minute while the IANA database " +
-      "carries seconds; floating and UTC years run 1 to 9999)");
+      ZONED_MAX_YEAR + " here; even inside that range, " +
+      "historical offsets from the browser Intl data can " +
+      "differ from the IANA database by seconds, and the " +
+      "Python CLI is exact; floating and UTC years run " +
+      "1 to 9999)");
   }
 }
 function buildSchedule(dtstartText, rruleText, tzid, extras) {
@@ -433,6 +450,7 @@ function buildSchedule(dtstartText, rruleText, tzid, extras) {
     fail("TZID", "DTSTART cannot carry both TZID and a UTC offset");
   }
   checkZonedYear(start.wall, "DTSTART", zone);
+  const dtstartHadOffset = !start.isDate && start.offset !== null;
   let startWall = start.wall;
   if (!start.isDate && start.offset !== null) {
     // An offset DTSTART is an instant; the recurrence runs in UTC.
@@ -472,7 +490,8 @@ function buildSchedule(dtstartText, rruleText, tzid, extras) {
       ["EXDATE", extra.exdates || [], exdates],
       ["RDATE", extra.rdates || [], rdates]]) {
     for (const item of values) {
-      target.push(coerceMoment(item, part, start.isDate, zone, awareStart));
+      target.push(coerceMoment(item, part, start.isDate, zone,
+        awareStart, dtstartHadOffset));
     }
   }
   return { rule, startWall, tzid: zone, isDate: start.isDate,
@@ -482,7 +501,8 @@ function buildSchedule(dtstartText, rruleText, tzid, extras) {
  * .ics line. Returns the comparable instant (UTC wall seconds for
  * aware schedules, wall seconds for floating ones) plus the wall
  * clock for display. Mirrors parser._coerce_moment. */
-function coerceMoment(item, part, isDate, zone, awareStart) {
+function coerceMoment(item, part, isDate, zone, awareStart,
+                      dtstartHadOffset) {
   const text = typeof item === "string" ? item : item.text;
   const ownTzid = typeof item === "string" ? null : item.tzid;
   const value = parseDateTimeValue(text, part);
@@ -516,7 +536,12 @@ function coerceMoment(item, part, isDate, zone, awareStart) {
     fail(part, part + " is in UTC but DTSTART is floating, " +
       "the types must match");
   }
-  if (value.offset === null && awareStart && !zone) {
+  if (value.offset === null && awareStart &&
+      (!zone || dtstartHadOffset)) {
+    // An offset or UTC DTSTART runs in UTC here, but it is not a
+    // TZID start: a floating EXDATE or RDATE next to it is a type
+    // mismatch, exactly as the Python parser names it. Only an
+    // explicit TZID start reads floating values as its wall time.
     fail(part, part + " is floating but DTSTART is in UTC, " +
       "the types must match");
   }
@@ -786,13 +811,22 @@ function humanExplanation(schedule, wall, status, reason, detail) {
       return "the " + ordinalWord(-item.ordinal) + " " + name +
         " from the end";
     }).join(" or ");
-    const scope = (rule.freq === "MONTHLY" || rule.freq === "YEARLY") &&
-      rule.byday.some((item) => item.ordinal) ? " of the month" : "";
-    const position = Math.floor((parts.day - 1) / 7) + 1;
+    let scope = "";
+    let position = Math.floor((parts.day - 1) / 7) + 1;
+    let where = MONTH_NAMES[parts.month - 1];
+    if (rule.byday.some((item) => item.ordinal)) {
+      if (rule.freq === "YEARLY" && rule.bymonth.length === 0) {
+        // Ordinal BYDAY with no BYMONTH counts within the year.
+        scope = " of the year";
+        position = ordinalInYear(parts)[0];
+        where = String(parts.year);
+      } else {
+        scope = " of the month";
+      }
+    }
     return when + " " + verb + " because the rule asks for " + wanted +
       scope + ", and " + when + " is the " + ordinalWord(position) +
-      " " + WEEKDAY_NAMES[parts.weekday] + " of " +
-      MONTH_NAMES[parts.month - 1] + ".";
+      " " + WEEKDAY_NAMES[parts.weekday] + " of " + where + ".";
   }
   if (reason === "BYWEEKNO" || (kept && rule.byweekno.length)) {
     const year = weekYearOf(parts.days, rule.wkst);
@@ -884,6 +918,10 @@ function humanExplanation(schedule, wall, status, reason, detail) {
   return when + " " + verb + " because " + detail + ".";
 }
 
+function maxWallYear(schedule) {
+  return schedule.tzid && schedule.tzid !== "UTC"
+    ? ZONED_MAX_YEAR : MAX_YEAR;
+}
 function expandSchedule(schedule, options) {
   const opts = options || {};
   const limit = opts.limit || 60;
@@ -896,6 +934,7 @@ function expandSchedule(schedule, options) {
     traceTruncated: false, generated: 0, endReason: "" };
   const generated = [];
   const generatedKeys = new Set();
+  let lastKeyPrune = null;
 
   function trace(candidate, status, reason, detail) {
     if (traceLimit === 0) return;
@@ -912,6 +951,12 @@ function expandSchedule(schedule, options) {
     return traceLimit > 0 && result.trace.length < traceLimit;
   }
   function accept(candidate) {
+    if (splitWall(candidate).year > maxWallYear(schedule)) {
+      // Never emit a year outside the supported window: 9999 for
+      // floating and UTC, 2200 for a named zone on this page.
+      result.truncated = true;
+      return [true, "window_end"];
+    }
     if (candidate < startWall) {
       trace(candidate, "rejected", "BEFORE_DTSTART",
         "earlier than DTSTART, the recurrence set starts there");
@@ -941,13 +986,27 @@ function expandSchedule(schedule, options) {
     }
     const notes = local.ambiguous
       ? ["ambiguous local time, first occurrence used"] : [];
-    if (after === null || comparable > after) {
-      if (generatedKeys.has(comparable)) {
-        trace(candidate, "rejected", "DUPLICATE",
-          "same instant already generated, kept once");
-        return [false, ""];
+    // Duplicates are checked whether or not the instant will be
+    // returned, mirroring the Python engine: a duplicate at or
+    // before `after` must not count toward COUNT twice. The key
+    // set is pruned to an 800 day window, wider than any
+    // BYEASTER duplicate can span.
+    if (generatedKeys.has(comparable)) {
+      trace(candidate, "rejected", "DUPLICATE",
+        "same instant already generated, kept once");
+      return [false, ""];
+    }
+    generatedKeys.add(comparable);
+    if (generatedKeys.size > 20000 &&
+        (lastKeyPrune === null ||
+         comparable - lastKeyPrune > 86400)) {
+      lastKeyPrune = comparable;
+      const horizon = comparable - 800 * 86400;
+      for (const key of [...generatedKeys]) {
+        if (key < horizon) generatedKeys.delete(key);
       }
-      generatedKeys.add(comparable);
+    }
+    if (after === null || comparable > after) {
       generated.push({
         start: formatWall(candidate) +
           (local.offset === null ? "" : formatOffset(local.offset)),
@@ -1163,22 +1222,25 @@ function expandDates(schedule, accept, trace, traceOpen, traceLimit,
 function* datePeriods(schedule) {
   const rule = schedule.rule;
   const start = splitWall(schedule.startWall);
+  const boundYear = maxWallYear(schedule);
+  const withinBound = (day) => civilFromDays(day).year <= boundYear;
   if (rule.freq === "DAILY") {
     let day = start.days;
-    while (civilFromDays(day).year <= 9999) {
+    while (civilFromDays(day).year <= boundYear) {
       yield [null, [day]];
       day += rule.interval;
     }
   } else if (rule.freq === "WEEKLY") {
     let weekStart = start.days - ((start.weekday - rule.wkst + 7) % 7);
-    while (civilFromDays(weekStart).year <= 9999) {
-      yield [null, Array.from({ length: 7 }, (_, i) => weekStart + i)];
+    while (civilFromDays(weekStart).year <= boundYear) {
+      yield [null, Array.from({ length: 7 },
+        (_, i) => weekStart + i).filter(withinBound)];
       weekStart += 7 * rule.interval;
     }
   } else if (rule.freq === "MONTHLY") {
     let year = start.year;
     let month = start.month;
-    while (year <= 9999) {
+    while (year <= boundYear) {
       const first = daysFromCivil(year, month, 1);
       yield [null, Array.from({ length: daysInMonth(year, month) },
         (_, i) => first + i)];
@@ -1188,8 +1250,14 @@ function* datePeriods(schedule) {
     }
   } else {
     let year = attributionYear(schedule, start.days);
-    while (year <= 9999) {
-      yield [year, yearPeriodDays(schedule, year)];
+    // A named-zone period attributed to 2201 can still hold days
+    // in 2200 (BYWEEKNO spill, BYEASTER offsets), so allow that
+    // one period and filter its days to the bound.
+    const lastPeriodYear = boundYear === MAX_YEAR
+      ? MAX_YEAR : boundYear + 1;
+    while (year <= lastPeriodYear) {
+      yield [year,
+        yearPeriodDays(schedule, year).filter(withinBound)];
       year += rule.interval;
     }
   }
@@ -1319,6 +1387,10 @@ function expandSubdaily(schedule, accept, trace, traceOpen, traceLimit,
     if (periods > MAX_PERIODS) {
       result.truncated = true;
       return "limit";
+    }
+    if (splitWall(period).year > maxWallYear(schedule)) {
+      result.truncated = true;
+      return "window_end";
     }
     if (period - lastProgress > horizon) {
       result.truncated = true;
@@ -1500,10 +1572,12 @@ function candidatePosition(schedule, wall) {
   } else {
     period = yearPeriodDays(schedule, attributionYear(schedule, parts.days));
   }
-  const surviving = period.filter((day) => dateRejection(
-    schedule, day,
-    rule.freq === "YEARLY" ? attributionYear(schedule, parts.days)
-      : null) === null);
+  const surviving = period.filter((day) =>
+    civilFromDays(day).year <= maxWallYear(schedule) &&
+    dateRejection(
+      schedule, day,
+      rule.freq === "YEARLY" ? attributionYear(schedule, parts.days)
+        : null) === null);
   const times = timesOfDay(schedule);
   const tod = parts.hour * 3600 + parts.minute * 60 + parts.second;
   const total = surviving.length * times.length;
@@ -1677,11 +1751,21 @@ function parseIcsEvents(text) {
   const events = [];
   let current = null;
   let nested = 0;
+  let vtimezone = 0;
   const calendarProps = new Set(["VERSION", "PRODID", "CALSCALE",
     "METHOD", "X-WR-CALNAME", "X-WR-TIMEZONE"]);
   for (const line of lines) {
     const upper = line.toUpperCase();
-    if (upper === "BEGIN:VEVENT") {
+    if (vtimezone) {
+      // Skip the whole VTIMEZONE block, nested STANDARD and
+      // DAYLIGHT included, as the Python parser does.
+      if (upper.startsWith("BEGIN:")) vtimezone += 1;
+      else if (upper.startsWith("END:")) vtimezone -= 1;
+      continue;
+    }
+    if (upper === "BEGIN:VTIMEZONE" && current === null) {
+      vtimezone = 1;
+    } else if (upper === "BEGIN:VEVENT") {
       if (current !== null) fail("ICS", "nested VEVENT is not valid");
       current = [];
     } else if (upper === "END:VEVENT") {
@@ -1708,6 +1792,9 @@ function parseIcsEvents(text) {
           "structure: '" + line + "'");
       }
     }
+  }
+  if (vtimezone) {
+    fail("ICS", "VTIMEZONE is not closed with END:VTIMEZONE");
   }
   if (current !== null) fail("ICS", "VEVENT is not closed with END:VEVENT");
   if (!events.length) fail("ICS", "no VEVENT found");
@@ -2570,9 +2657,11 @@ if (typeof document !== "undefined") {
     document.getElementById("summary").textContent = multi
       ? data.events.length + " events from the .ics file, " +
         data.occurrences.length + " occurrences in total, each " +
-        "event expanded under its own name below. The trace and " +
-        "the why question use the first event, " +
-        (data.events[0].summary || "(no SUMMARY)") + "."
+        "event expanded under its own name below. The trace " +
+        "shows the first event, " +
+        (data.events[0].summary || "(no SUMMARY)") +
+        ". The why question rejects a multi-event file by " +
+        "name, so paste one event to ask why."
       : data.occurrences.length + " occurrence" +
         (data.occurrences.length === 1 ? "" : "s") +
         (input.ics ? " from the .ics event"
@@ -2729,6 +2818,7 @@ if (typeof document !== "undefined") {
       shareStatus("");
       run();
       askWhy();
+      runCompare();
     });
     presetHolder.appendChild(button);
   }
@@ -2780,7 +2870,8 @@ if (typeof document !== "undefined") {
     document.getElementById("compare-summary").textContent =
       data.both + " date" + (data.both === 1 ? "" : "s") +
       " in both rules, " + data.onlyA + " only in rule A, " +
-      data.onlyB + " only in rule B.";
+      data.onlyB + " only in rule B, comparing the first 60 " +
+      "occurrences of each rule.";
     for (const row of data.rows) {
       const tr = document.createElement("tr");
       tr.className = "compare-" + row.status;

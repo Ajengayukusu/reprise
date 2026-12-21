@@ -76,7 +76,7 @@ def expand_payload(payload) -> dict:
     if not isinstance(payload, dict):
         raise RepriseError("request body must be a JSON object", part="body")
     unknown = set(payload) - {"dtstart", "rrule", "tzid", "exdates",
-                              "rdates", "limit", "candidate"}
+                              "rdates", "limit"}
     if unknown:
         raise RepriseError(
             f"unknown field {sorted(unknown)[0]}", part="body")
@@ -177,15 +177,24 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, body, content_type)
 
     def do_HEAD(self):
+        # Same headers as GET, never a body, on API paths too.
         path = urlsplit(self.path).path
+        if path == "/api/examples":
+            return self._json(200, {"examples": EXAMPLES},
+                              head_only=True)
+        if path.startswith("/api/"):
+            return self._json(405, {"error": "method not allowed"},
+                              head_only=True)
         entry = STATIC_FILES.get(path)
         if entry is None:
-            return self._json(404, {"error": "not found"})
+            return self._json(404, {"error": "not found"},
+                              head_only=True)
         filename, content_type = entry
         try:
             body = (STATIC_DIR / filename).read_bytes()
         except OSError:
-            return self._json(500, {"error": "static file missing"})
+            return self._json(500, {"error": "static file missing"},
+                              head_only=True)
         self._send(200, body, content_type, head_only=True)
 
     def _method_not_allowed(self):
@@ -230,9 +239,11 @@ class Handler(BaseHTTPRequestHandler):
         except RepriseError as exc:
             return self._json(400, {"error": str(exc), "code": exc.code})
 
-    def _json(self, status: int, payload: dict):
+    def _json(self, status: int, payload: dict,
+              head_only: bool = False):
         body = json.dumps(payload).encode("utf-8")
-        self._send(status, body, "application/json; charset=utf-8")
+        self._send(status, body, "application/json; charset=utf-8",
+                   head_only=head_only)
 
     def _send(self, status: int, body: bytes, content_type: str,
               head_only: bool = False):

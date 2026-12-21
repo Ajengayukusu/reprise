@@ -215,6 +215,23 @@ class MutationKillers(unittest.TestCase):
         self.assertEqual(found[0]["first"], "2026-01-01T09:00:00")
         touching = build_schedule("2026-01-01T10:00", "FREQ=DAILY;COUNT=2")
         self.assertEqual(conflicts(first, touching, duration_minutes=60), [])
+        # Dense SECONDLY schedules stay fast through the sliding
+        # window, and an unbounded pair list is capped by name.
+        dense = build_schedule("2026-01-01T09:00:00",
+                               "FREQ=SECONDLY;COUNT=10000")
+        started = time.perf_counter()
+        with self.assertRaises(RepriseError) as caught:
+            conflicts(dense, dense, duration_minutes=31 * 24 * 60,
+                      limit=10000)
+        self.assertEqual(caught.exception.part, "conflicts")
+        self.assertLess(time.perf_counter() - started, 5)
+        sparse = build_schedule("2026-01-01T09:00:00",
+                                "FREQ=SECONDLY;INTERVAL=3600;COUNT=10000")
+        started = time.perf_counter()
+        self.assertEqual(
+            len(conflicts(sparse, sparse, duration_minutes=1,
+                          limit=10000)), 10000)
+        self.assertLess(time.perf_counter() - started, 5)
 
     def test_conflicts_awareness_mismatch_rejected(self):
         aware = build_schedule("2026-01-01T09:00", "FREQ=DAILY;COUNT=2",
@@ -295,6 +312,17 @@ class MutationKillers(unittest.TestCase):
         reasons = {(e.candidate, e.reason) for e in result.trace}
         self.assertIn(("2026-01-01T09:00:00", "DTSTART_NOT_MATCHING"),
                       reasons)
+        # DTSTART entering through RDATE is in the set, so no
+        # false DTSTART_NOT_MATCHING row for the same instant.
+        via_rdate = build_schedule(
+            "2026-01-01T09:00", "FREQ=MONTHLY;BYDAY=-1FR;COUNT=2",
+            rdate_texts=["2026-01-01T09:00"])
+        rows = {(e.candidate, e.reason)
+                for e in expand(via_rdate, limit=5,
+                                trace_limit=200).trace}
+        self.assertIn(("2026-01-01T09:00:00", "RDATE"), rows)
+        self.assertNotIn(("2026-01-01T09:00:00",
+                          "DTSTART_NOT_MATCHING"), rows)
 
     def test_interval_and_count_appear_in_trace(self):
         schedule = build_schedule("2026-12-19T09:00",
@@ -379,6 +407,12 @@ class WebAndCliSurface(unittest.TestCase):
         with self.assertRaises(RepriseError):
             expand_payload({"dtstart": "20261219T090000",
                             "rrule": "FREQ=DAILY", "admin": True})
+        # candidate belongs to /api/why; on expand it is rejected
+        # by name, never silently ignored.
+        with self.assertRaises(RepriseError):
+            expand_payload({"dtstart": "20261219T090000",
+                            "rrule": "FREQ=DAILY",
+                            "candidate": "20261220T090000"})
 
     def test_exdate_string_cap_enforced(self):
         payload = {"dtstart": "20261219T090000", "rrule": "FREQ=DAILY",
@@ -411,6 +445,18 @@ class WebAndCliSurface(unittest.TestCase):
             with urllib.request.urlopen(base + "/?x=1", timeout=5) as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertIn("frame-ancestors", resp.headers["Content-Security-Policy"])
+            # HEAD sends headers only, on API paths too.
+            for path, status in (("/api/examples", 200),
+                                 ("/api/expand", 405),
+                                 ("/missing", 404)):
+                head = urllib.request.Request(base + path, method="HEAD")
+                try:
+                    with urllib.request.urlopen(head, timeout=5) as resp:
+                        self.assertEqual(resp.status, status)
+                        self.assertEqual(resp.read(), b"")
+                except urllib.error.HTTPError as err:
+                    self.assertEqual(err.code, status)
+                    self.assertEqual(err.read(), b"")
             request = urllib.request.Request(
                 base + "/api/expand", method="POST",
                 data=json.dumps({"dtstart": "20261219T090000",
@@ -454,11 +500,11 @@ class EngineAuditRegressions(unittest.TestCase):
                          ["1997-09-04", "1997-10-07", "1997-11-06"])
 
     def test_weekly_bymonthday_without_byday(self):
-        schedule = build_schedule("20260115T090000",
-                                  "FREQ=WEEKLY;BYMONTHDAY=15;COUNT=4")
-        self.assertEqual([s[:10] for s in starts(schedule)],
-                         ["2026-01-15", "2026-02-15",
-                          "2026-03-15", "2026-04-15"])
+        # RFC 5545 marks BYMONTHDAY not applicable with WEEKLY.
+        with self.assertRaises(RepriseError) as caught:
+            build_schedule("20260115T090000",
+                           "FREQ=WEEKLY;BYMONTHDAY=15;COUNT=4")
+        self.assertEqual(caught.exception.part, "BYMONTHDAY")
 
     def test_weekly_at_calendar_edges(self):
         last = build_schedule("99991231T090000", "FREQ=WEEKLY;COUNT=2")

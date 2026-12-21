@@ -61,7 +61,8 @@ def random_rule(rng, freq, start, zoned):
             and rng.random() < 0.2:
         by_parts.append("BYYEARDAY=" + ",".join(map(
             str, pick(rng, list(range(1, 366)) + [-1, -60]))))
-    if rng.random() < 0.35:
+    if freq != "WEEKLY" and rng.random() < 0.35:
+        # BYMONTHDAY is not applicable with WEEKLY (RFC 5545).
         by_parts.append("BYMONTHDAY=" + ",".join(map(
             str, pick(rng, list(range(1, 29)) + [-1, -2, 29, 30, 31]))))
     if rng.random() < 0.45:

@@ -113,7 +113,7 @@ class Schedule:
 @dataclass(frozen=True)
 class Occurrence:
     start: datetime
-    source: str  # DTSTART, RRULE, RDATE, or DTSTART+RRULE
+    source: str  # DTSTART+RRULE, RRULE, or RDATE
     notes: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:

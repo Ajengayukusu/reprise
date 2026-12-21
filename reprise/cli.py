@@ -113,7 +113,7 @@ def _schedule_from(args):
             raise RepriseError(
                 "--ics cannot be combined with --dtstart, --rrule, --tz, "
                 "--exdate, or --rdate", part="arguments")
-        text = sys.stdin.read() if args.ics == "-" else _read_file(args.ics)
+        text = _read_stdin() if args.ics == "-" else _read_file(args.ics)
         return parse_ics(text)
     if not args.dtstart or not args.rrule:
         raise RepriseError(
@@ -125,6 +125,17 @@ def _schedule_from(args):
 
 
 MAX_ICS_BYTES = 1_000_000
+
+
+def _read_stdin() -> str:
+    """Read stdin with the same cap a file gets, never unbounded."""
+    text = sys.stdin.read(MAX_ICS_BYTES + 1)
+    if len(text) > MAX_ICS_BYTES:
+        raise RepriseError(
+            f"stdin is over {MAX_ICS_BYTES} characters, "
+            f"limit is {MAX_ICS_BYTES}",
+            part="ics")
+    return text
 
 
 def _read_file(path: str) -> str:
@@ -142,6 +153,26 @@ def _read_file(path: str) -> str:
         raise RepriseError(f"{path} is not UTF-8 text", part="ics") from exc
 
 
+def _warn_end(result, limit: int) -> None:
+    """Say plainly on stderr why the list stopped, when it did."""
+    if result.end_reason == "limit":
+        print(f"... stopped at --limit {limit}, more occurrences "
+              "exist", file=sys.stderr)
+    elif result.end_reason == "no_occurrence":
+        if result.occurrences:
+            print("... no further occurrence can occur on the "
+                  "INTERVAL grid, stopped scanning; the occurrences "
+                  "above are complete", file=sys.stderr)
+        else:
+            print("... no occurrence found: the pattern cannot occur "
+                  "on the INTERVAL grid, stopped scanning",
+                  file=sys.stderr)
+    elif result.end_reason == "window_end":
+        print("... stopped at the edge of the supported window "
+              "(year 9999) before the series ended, so more "
+              "occurrences may exist beyond it", file=sys.stderr)
+
+
 def _cmd_expand(args) -> int:
     if getattr(args, "ics", None):
         if args.dtstart or args.rrule or args.tz or args.exdate \
@@ -149,7 +180,7 @@ def _cmd_expand(args) -> int:
             raise RepriseError(
                 "--ics cannot be combined with --dtstart, --rrule, "
                 "--tz, --exdate, or --rdate", part="arguments")
-        text = sys.stdin.read() if args.ics == "-" else _read_file(args.ics)
+        text = _read_stdin() if args.ics == "-" else _read_file(args.ics)
         events = parse_ics_events(text)
         if len(events) > 1:
             return _cmd_expand_events(args, events)
@@ -171,12 +202,7 @@ def _cmd_expand(args) -> int:
     for occurrence in result.occurrences:
         notes = f"  ({'; '.join(occurrence.notes)})" if occurrence.notes else ""
         print(f"{occurrence.start.isoformat()}  {occurrence.source}{notes}")
-    if result.end_reason == "limit":
-        print(f"... stopped at --limit {args.limit}, more occurrences "
-              "exist", file=sys.stderr)
-    elif result.end_reason == "no_occurrence":
-        print("... no occurrence found: the pattern cannot occur on "
-              "the INTERVAL grid, stopped scanning", file=sys.stderr)
+    _warn_end(result, args.limit)
     if args.explain:
         print("\nTrace, why each candidate was accepted or rejected:")
         for entry in result.trace:
@@ -231,13 +257,7 @@ def _cmd_expand_events(args, events) -> int:
                      if occurrence.notes else "")
             print(f"{occurrence.start.isoformat()}  "
                   f"{occurrence.source}{notes}")
-        if result.end_reason == "limit":
-            print(f"... stopped at --limit {args.limit}, more "
-                  "occurrences exist", file=sys.stderr)
-        elif result.end_reason == "no_occurrence":
-            print("... no occurrence found: the pattern cannot occur "
-                  "on the INTERVAL grid, stopped scanning",
-                  file=sys.stderr)
+        _warn_end(result, args.limit)
         if args.explain:
             print("\nTrace, why each candidate was accepted or "
                   "rejected:")
@@ -272,15 +292,41 @@ def _cmd_why(args) -> int:
 _occurrence_counter = [0]
 
 
+def _escape_text(text: str) -> str:
+    """Escape an iCalendar TEXT value (RFC 5545 section 3.3.11)."""
+    return (text.replace("\\", "\\\\")
+            .replace(";", "\\;")
+            .replace(",", "\\,")
+            .replace("\r\n", "\\n")
+            .replace("\n", "\\n")
+            .replace("\r", "\\n"))
+
+
 def _occurrence_lines(occurrence, summary=None, schedule=None) -> list:
     from datetime import timezone
+    from zoneinfo import ZoneInfo
 
     _occurrence_counter[0] += 1
     number = _occurrence_counter[0]
     start = occurrence.start
     if schedule is not None and schedule.tzid:
-        stamp = f"DTSTART;TZID={schedule.tzid}:" \
-            + start.strftime("%Y%m%dT%H%M%S")
+        zone = ZoneInfo(schedule.tzid)
+        if start.tzinfo is None:
+            # Floating value read as wall time in the schedule zone.
+            stamp = f"DTSTART;TZID={schedule.tzid}:" \
+                + start.strftime("%Y%m%dT%H%M%S")
+        else:
+            wall = start.astimezone(zone).replace(tzinfo=None)
+            if wall.replace(tzinfo=zone, fold=0).astimezone(
+                    timezone.utc) == start.astimezone(timezone.utc):
+                stamp = f"DTSTART;TZID={schedule.tzid}:" \
+                    + wall.strftime("%Y%m%dT%H%M%S")
+            else:
+                # The second occurrence of a fall back overlap: no
+                # wall spelling in this zone names that instant,
+                # so write it in UTC instead of losing the fold.
+                stamp = "DTSTART:" + start.astimezone(
+                    timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     elif start.tzinfo is not None:
         stamp = "DTSTART:" + start.astimezone(
             timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -288,7 +334,7 @@ def _occurrence_lines(occurrence, summary=None, schedule=None) -> list:
         stamp = "DTSTART;VALUE=DATE:" + start.strftime("%Y%m%d")
     else:
         stamp = "DTSTART:" + start.strftime("%Y%m%dT%H%M%S")
-    name = summary or "Reprise occurrence"
+    name = _escape_text(summary or "Reprise occurrence")
     return ["BEGIN:VEVENT", f"UID:reprise-{number}@reprise.local",
             stamp, f"SUMMARY:{name} ({occurrence.source})",
             "END:VEVENT"]
@@ -348,12 +394,18 @@ def _cmd_conflicts(args) -> int:
     if args.ics == "-" and args.ics2 == "-":
         raise RepriseError("only one of --ics and --ics2 can be stdin",
                            part="arguments")
-    first = parse_ics(sys.stdin.read() if args.ics == "-"
+    first = parse_ics(_read_stdin() if args.ics == "-"
                       else _read_file(args.ics))
-    second = parse_ics(sys.stdin.read() if args.ics2 == "-"
+    second = parse_ics(_read_stdin() if args.ics2 == "-"
                        else _read_file(args.ics2))
     found = conflicts(first, second, duration_minutes=args.duration,
                       limit=args.limit)
+    for label, schedule in (("first", first), ("second", second)):
+        probe = expand(schedule, limit=args.limit, trace_limit=0)
+        if probe.end_reason == "limit":
+            print(f"... warning: the {label} schedule was truncated "
+                  f"at --limit {args.limit}, so conflicts beyond "
+                  "that range are not shown", file=sys.stderr)
     if args.json:
         print(json.dumps({"conflicts": found}, indent=2))
     elif found:

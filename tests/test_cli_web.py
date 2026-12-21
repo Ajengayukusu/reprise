@@ -2,8 +2,12 @@
 
 import io
 import json
+import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
 
 from reprise.cli import main
 from reprise.errors import RepriseError
@@ -27,6 +31,23 @@ class Cli(unittest.TestCase):
         self.assertIn("2026-01-30T09:00:00+07:00", out)
         self.assertIn("Trace", out)
 
+        code, out, err = run_cli([
+            "expand", "--dtstart", "2026-01-01T09:00", "--rrule",
+            "FREQ=YEARLY;INTERVAL=100000;COUNT=5"])
+        self.assertEqual(code, 0)
+        self.assertIn("2026-01-01", out)
+        self.assertIn("edge of the supported window", err)
+        # An impossible pattern with an RDATE prints the RDATE and
+        # must not claim no occurrence was found.
+        code, out, err = run_cli([
+            "expand", "--dtstart", "2026-01-01T09:00", "--rrule",
+            "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30;COUNT=2",
+            "--rdate", "2026-06-01T09:00"])
+        self.assertEqual(code, 0)
+        self.assertIn("2026-06-01", out)
+        self.assertIn("no further occurrence", err)
+        self.assertNotIn("no occurrence found", err)
+
     def test_expand_json_shape(self):
         code, out, _ = run_cli([
             "expand", "--dtstart", "20261219T090000", "--rrule",
@@ -42,6 +63,42 @@ class Cli(unittest.TestCase):
             "FREQ=MONTHLY;BYWEEKNO=20;COUNT=2"])
         self.assertEqual(code, 2)
         self.assertIn("BYWEEKNO", err)
+
+        root = Path(__file__).resolve().parent.parent
+        code, out, err = run_cli([
+            "conflicts", "--ics",
+            str(root / "examples" / "weekly-sync.ics"),
+            "--ics2", str(root / "examples" / "focus-block.ics"),
+            "--duration", "60", "--limit", "1"])
+        self.assertEqual(code, 0)
+        self.assertIn("truncated at --limit 1", err)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "in.ics"
+            target = Path(tmp) / "out.ics"
+            source.write_text(
+                "BEGIN:VCALENDAR\n"
+                "BEGIN:VEVENT\nSUMMARY:Pay, day; rent\n"
+                "DTSTART;TZID=America/New_York:20261030T013000\n"
+                "RRULE:FREQ=DAILY;COUNT=1\n"
+                "RDATE:20261101T063000Z\nEND:VEVENT\n"
+                "BEGIN:VEVENT\nSUMMARY:Other\n"
+                "DTSTART:20261102T090000\n"
+                "RRULE:FREQ=DAILY;COUNT=1\nEND:VEVENT\n"
+                "END:VCALENDAR\n", encoding="utf-8")
+            code, out, err = run_cli([
+                "expand", "--ics", str(source),
+                "--ics-out", str(target)])
+            self.assertEqual(code, 0, err)
+            written = target.read_text(encoding="utf-8")
+            # SUMMARY text is escaped, and the second fall back
+            # occurrence is written in UTC, fold preserved.
+            self.assertIn("SUMMARY:Pay\\, day\\; rent", written)
+            self.assertIn("DTSTART:20261101T063000Z", written)
+        with mock.patch.object(sys, "stdin",
+                               io.StringIO("x" * 1_000_001)):
+            code, out, err = run_cli(["expand", "--ics", "-"])
+        self.assertEqual(code, 2)
+        self.assertIn("limit is 1000000", err)
 
     def test_next_and_check(self):
         code, out, _ = run_cli([

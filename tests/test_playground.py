@@ -61,11 +61,13 @@ EXPAND_CASES = [
     ("2026-01-15T09:00", None, "FREQ=MONTHLY;INTERVAL=2;COUNT=6"),
     ("2026-02-01T09:00", None, "FREQ=MONTHLY;BYMONTH=2;BYMONTHDAY=30;COUNT=3"),
     ("2026-01-01T09:00", None, "FREQ=MONTHLY;BYDAY=5MO;COUNT=6"),
-    ("2026-01-01T09:00", None, "FREQ=DAILY;COUNT=0"),
+    ("2026-01-01T09:00", None,
+     "FREQ=YEARLY;BYEASTER=-179,178;COUNT=4"),
     ("2026-01-05T09:00", None, "FREQ=WEEKLY;BYDAY=FR;COUNT=4"),
     ("2026-01-01T09:00", None, "FREQ=DAILY;BYDAY=FR;BYMONTHDAY=13;COUNT=3"),
     ("2026-01-01T09:00", None, "FREQ=DAILY;BYMONTH=2;COUNT=5"),
-    ("2026-01-01T09:00", None, "FREQ=WEEKLY;BYMONTHDAY=1,15;COUNT=8"),
+    ("9999-12-27T09:00", None,
+     "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;COUNT=10"),
     ("2026-01-01T09:00", None, "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=6"),
     ("2026-06-15T09:00", None, "FREQ=YEARLY;BYMONTH=6;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1,-1;COUNT=6"),
     # BYHOUR, BYMINUTE, BYSECOND expansion on date frequencies.
@@ -213,7 +215,10 @@ WHY_CASES = [
     ("2026-01-01T09:00", None, "FREQ=HOURLY;BYHOUR=9,17;COUNT=6",
      "2026-01-01T12:00"),
     ("2026-01-01T09:30", None, "FREQ=HOURLY;COUNT=6", "2026-01-01T11:00"),
-    ("2026-01-01T09:00", None, "FREQ=DAILY;COUNT=0", "2026-01-01T09:00"),
+    ("2026-01-01T09:00", None,
+     "FREQ=YEARLY;BYEASTER=-179,178;COUNT=4", "2028-10-11T09:00"),
+    ("2026-01-01T09:00", None, "FREQ=YEARLY;BYDAY=-1FR;COUNT=2",
+     "2026-01-30T09:00"),
     ("19970101T090000", None, "FREQ=YEARLY;COUNT=3;BYDAY=20MO",
      "1997-05-19T09:00"),
     ("19970101T090000", None, "FREQ=YEARLY;COUNT=3;BYDAY=20MO",
@@ -274,6 +279,13 @@ REJECT_CASES = [
     ("2026-01-01T09:00", None, "FREQ=DAILY;COUNT=3;COUNT=4", "COUNT"),
     ("2026-01-01T09:00", None, "FREQ=WEEKLY;WKST=XX;COUNT=3", "WKST"),
     ("2026-01-01T09:00", None, "FREQ=DAILY;BYHOUR=24;COUNT=3", "BYHOUR"),
+    ("2026-01-01T09:00", None,
+     "FREQ=WEEKLY;BYMONTHDAY=1,15;COUNT=8", "BYMONTHDAY"),
+    ("2026-01-01T09:00", None, "FREQ=DAILY;COUNT=0", "COUNT"),
+    # A fifth element carries EXDATE or RDATE values: floating
+    # values next to a UTC DTSTART are a type mismatch.
+    ("2026-01-01T09:00Z", None, "FREQ=DAILY;COUNT=3", "EXDATE",
+     {"exdates": ["2026-01-02T09:00"]}),
 ]
 
 
@@ -304,6 +316,21 @@ EXTRA_CASES = [
     {"ics": "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260101\n"
             "RRULE:FREQ=YEARLY;BYWEEKNO=1;BYDAY=MO;COUNT=3\n"
             "END:VEVENT\n"},
+    # A Google or Outlook style VTIMEZONE block is skipped whole,
+    # nested STANDARD and DAYLIGHT included, never rejected.
+    {"ics": "BEGIN:VCALENDAR\nBEGIN:VTIMEZONE\n"
+            "TZID:America/New_York\nBEGIN:DAYLIGHT\n"
+            "TZOFFSETFROM:-0500\nTZOFFSETTO:-0400\nTZNAME:EDT\n"
+            "DTSTART:19700308T020000\n"
+            "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\nEND:DAYLIGHT\n"
+            "BEGIN:STANDARD\nTZOFFSETFROM:-0400\n"
+            "TZOFFSETTO:-0500\nTZNAME:EST\n"
+            "DTSTART:19701101T020000\n"
+            "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\n"
+            "END:STANDARD\nEND:VTIMEZONE\nBEGIN:VEVENT\n"
+            "DTSTART;TZID=America/New_York:20260306T023000\n"
+            "RRULE:FREQ=DAILY;COUNT=4\nSUMMARY:Sync\n"
+            "END:VEVENT\nEND:VCALENDAR\n"},
 ]
 
 # Two rules side by side: only-a, only-b, and both must match the
@@ -332,8 +359,10 @@ class PlaygroundDifferential(unittest.TestCase):
             "compare": [{"a": a, "b": b} for a, b in COMPARE_CASES],
             "why": [{"dtstart": d, "tzid": t, "rrule": r, "candidate": c}
                     for d, t, r, c in WHY_CASES],
-            "reject": [{"dtstart": d, "tzid": t, "rrule": r}
-                       for d, t, r, _ in REJECT_CASES],
+            "reject": [dict({"dtstart": case[0], "tzid": case[1],
+                             "rrule": case[2]},
+                            **(case[4] if len(case) > 4 else {}))
+                       for case in REJECT_CASES],
         }
         proc = subprocess.run(
             ["node", str(ROOT / "tests" / "playground_battery.js")],
@@ -419,8 +448,8 @@ class PlaygroundDifferential(unittest.TestCase):
 
     def test_outside_subset_rejected_by_name(self):
         self.assertEqual(len(self.results["reject"]), len(REJECT_CASES))
-        for (dtstart, tzid, rrule, part), got in zip(
-                REJECT_CASES, self.results["reject"]):
+        for case, got in zip(REJECT_CASES, self.results["reject"]):
+            dtstart, tzid, rrule, part = case[:4]
             with self.subTest(rrule=rrule):
                 self.assertIsNotNone(got["error"],
                                      "playground answered outside subset")

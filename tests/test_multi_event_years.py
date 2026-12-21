@@ -4,11 +4,12 @@ A calendar file holding several VEVENTs expands each event under
 its own SUMMARY name, in the Python engine, the CLI, and the
 playground port, with one bad event rejecting the file by event
 number. Floating, DATE, and UTC years run 1 to 9999 in the
-playground exactly as in Python; named-zone years stay 1900 to
-2200 there because Intl reports historical offsets only to the
-minute while the IANA database carries seconds (New York was
--04:56:02 in 1850), so a browser answer outside that range would
-differ from this engine by seconds and is refused by name.
+playground exactly as in Python, with no occurrence emitted
+past 9999 or past 2200 in a named zone. Named-zone years stay
+1900 to 2200 there and are refused by name outside that; even
+inside that range, historical offsets from the browser Intl
+data can differ from the IANA database by seconds, so the
+Python CLI is the exact answer for historical dates.
 """
 
 import json
@@ -106,6 +107,32 @@ class PlaygroundYearsAndEvents(unittest.TestCase):
                                     "0001-01-02T09:00:00"])
         self.assertEqual(out["b"], ["9999-12-31T09:00:00"])
         self.assertEqual(out["end"], "window_end")
+        # No occurrence leaks past 9999, or past 2200 in a named
+        # zone, and historical offset seconds are spelled.
+        out = self.run_node(
+            "const m=require('./docs/playground.js');"
+            "const w=m.expandPlayground({dtstart:'9999-12-27T09:00',"
+            "rrule:'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;"
+            "COUNT=10'});"
+            "const e=m.expandPlayground({dtstart:'9999-01-01T09:00',"
+            "rrule:'FREQ=YEARLY;BYEASTER=366;COUNT=2'});"
+            "const z=m.expandPlayground({dtstart:'2200-12-30T09:00',"
+            "tzid:'America/New_York',rrule:'FREQ=DAILY;COUNT=5'});"
+            "const h=m.expandPlayground({dtstart:'1970-06-01T09:00',"
+            "tzid:'Africa/Monrovia',rrule:'FREQ=DAILY;COUNT=1'});"
+            "console.log(JSON.stringify({"
+            "w:w.occurrences.map(o=>o.start),wend:w.endReason,"
+            "e:e.occurrences.map(o=>o.start),eend:e.endReason,"
+            "z:z.occurrences.map(o=>o.start),zend:z.endReason,"
+            "h:h.occurrences.map(o=>o.start)}))")
+        self.assertEqual(out["w"][-1], "9999-12-31T09:00:00")
+        self.assertEqual(out["wend"], "window_end")
+        self.assertEqual(out["e"], [])
+        self.assertEqual(out["eend"], "window_end")
+        self.assertEqual(out["z"], ["2200-12-30T09:00:00-05:00",
+                                    "2200-12-31T09:00:00-05:00"])
+        self.assertEqual(out["zend"], "window_end")
+        self.assertEqual(out["h"], ["1970-06-01T09:00:00-00:44:30"])
 
     def test_named_zone_year_outside_range_refused_by_name(self):
         out = self.run_node(
@@ -138,6 +165,9 @@ class ByeasterWording(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("BYEASTER` is not part of RFC 5545", readme)
         self.assertIn("declared extension", readme)
+        self.assertIn("191 case differential", readme)
+        self.assertIn("14 tests", readme)
+        self.assertIn("212 of the 226 tests run", readme)
 
 
 if __name__ == "__main__":

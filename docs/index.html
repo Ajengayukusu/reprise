@@ -124,7 +124,8 @@
   <section aria-labelledby="trace-heading" class="block">
     <h2 id="trace-heading"><span class="step">5</span> Decision trace</h2>
     <p class="trace-intro">Every candidate the rule considered, kept or
-    dropped, with the first rule part that decided it.</p>
+    dropped, with the first rule part that decided it, up to the
+    stated trace cap of 500 candidates.</p>
     <div class="chips" role="group" aria-label="Filter trace by verdict">
       <button type="button" class="chip is-on" data-filter="all" aria-pressed="true">All candidates</button>
       <button type="button" class="chip" data-filter="accepted" aria-pressed="false">Kept</button>
@@ -154,7 +155,8 @@
     <p class="trace-intro">Rule A is the rule above. Rule B is the
     change you are considering, for example payday moving from the
     25th to the last Friday. Dates only one rule produces are
-    marked, so the change is visible at a glance.</p>
+    marked, so the change is visible at a glance. The comparison
+    covers the first 60 occurrences of each rule.</p>
     <form id="compare-form">
       <div class="fields">
         <div class="field">
@@ -233,19 +235,23 @@
     <code>WKST</code>, <code>EXDATE</code>, <code>RDATE</code>, and
     multi-VEVENT <code>.ics</code> input (each event expanded
     under its own SUMMARY name), in the time zones listed above.
-    Floating, DATE, and UTC years run 1 to 9999, the full range;
-    named-zone years run 1900 to 2200. A differential test in the repository
+    Floating, DATE, and UTC years run 1 to 9999, the full range,
+    and no occurrence is emitted past 9999; named-zone years run
+    1900 to 2200, and no occurrence is emitted past 2200. A
+    differential test in the repository
     (<code>tests/test_playground.py</code>) runs this exact code
-    against the Python engine on 186 cases, expansions, why
+    against the Python engine on 191 cases, expansions, why
     verdicts with their human explanations, named rejections, and
     rule comparisons, and requires identical answers.</p>
     <p>Named-zone years outside 1900 to 2200 are rejected by name
-    on this page, for a stated reason: historical offsets carry
-    second precision in the IANA database (New York was
-    -04:56:02 in 1850) that the browser Intl API reports only to
-    the minute, so a browser answer there would differ from the
-    Python engine by seconds. Floating and UTC years have no such
-    limit and run 1 to 9999 here. Multiple RRULE lines in one
+    on this page. Even inside 1900 to 2200, historical named-zone
+    offsets here come from the browser Intl data and can differ
+    from the IANA database by seconds (Europe/Amsterdam in 1920
+    is +01:19:32 in the IANA database, while some Intl data
+    reports +01:00). For historical dates, mostly before 1972, a
+    named-zone answer on this page can therefore differ from the
+    Python CLI by seconds; the CLI is exact. Floating and UTC
+    years run 1 to 9999 here. Multiple RRULE lines in one
     event, <code>RECURRENCE-ID</code>, and <code>EXRULE</code> are
     likewise rejected by name rather than answered approximately.
     The Python engine in the

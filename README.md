@@ -9,7 +9,9 @@ Almost none will tell you why the date you expected is not there.
 
 Reprise does. Give it an iCalendar style `DTSTART` and `RRULE`, and it
 expands the occurrences *and* shows a decision trace: every candidate
-date, kept or dropped, with the exact rule part that decided it. Or ask
+date, kept or dropped, with the exact rule part that decided it,
+bounded by the stated trace cap (500 entries by default in the CLI
+and the playground, with truncation stated when the cap fills). Or ask
 about one date directly, and get one answer in rule terms:
 
 ```bash
@@ -33,16 +35,21 @@ no install and no server. It runs the engine in JavaScript (every
 frequency YEARLY to SECONDLY, `BYWEEKNO`, `BYYEARDAY`, `BYEASTER`,
 `EXDATE`, `RDATE`, multi-VEVENT `.ics` input with each event
 expanded under its own SUMMARY name, and a two-rule compare
-view), proven against the Python engine by a 186 case differential
+view), proven against the Python engine by a 191 case differential
 battery in `tests/test_playground.py` that requires identical
 occurrences, verdicts, and human explanations. Floating, DATE,
-and UTC years run 1 to 9999 in the playground, the full range.
-Named-zone years run 1900 to 2200 there, rejected by name
-outside that for a stated reason: historical offsets carry
-second precision in the IANA database (New York was -04:56:02
-in 1850) that the browser Intl API reports only to the minute,
-so a browser answer would differ from this engine by seconds.
-The CLI here covers zoned years in full.
+and UTC years run 1 to 9999 in the playground, the full range,
+and no occurrence is emitted past 9999. Named-zone years run
+1900 to 2200 there, rejected by name outside that, and no
+occurrence is emitted past 2200. Even inside 1900 to 2200,
+historical named-zone offsets in the playground come from the
+browser Intl data and can differ from the IANA database by
+seconds (Europe/Amsterdam in 1920 is +01:19:32 in the IANA
+database, while some Intl data reports +01:00; Africa/Monrovia
+in 1970 is -00:44:30). For historical dates, mostly before
+1972, a playground named-zone answer can therefore differ from
+the CLI by seconds. The CLI here is exact and covers zoned
+years in full through the system IANA database.
 
 Every playground case is a shareable link. The address bar updates
 as you type, and the Copy shareable link button copies a URL whose
@@ -77,6 +84,15 @@ Run the test suite, the Precision proof:
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+The engine and CLI need only Python 3.9 or newer, standard
+library only. The full suite proof also needs Node, for the
+playground differential, attack battery, share link, and
+multi-event JavaScript modules (`tests/test_playground.py`,
+`tests/test_attack.py`, `tests/test_share_link.py`, and
+`tests/test_multi_event_years.py`). Without Node those 14 tests
+skip, 212 of the 226 tests run, and the playground claims are
+unproven on that run.
 
 Expand a rule from the command line:
 
@@ -131,7 +147,10 @@ the offending part named on stderr, for example
   `SUMMARY` name (`parse_ics_events`, and the `expand` command
   prints each event named; `parse_ics` remains the exactly-one
   entry point and refuses multi-event files by name). One bad
-  event rejects the file with its event number named.
+  event rejects the file with its event number named. A
+  `VTIMEZONE` block, as Google and Outlook files carry, with
+  nested `STANDARD` and `DAYLIGHT` sub-components, is skipped
+  whole; zone names come from the IANA database, not the block.
 - Explains itself: the trace names `BYDAY`, `BYMONTHDAY`, `BYSETPOS`
   with the candidate position, `INTERVAL` for whole skipped periods,
   `COUNT`, `UNTIL`, `EXDATE`, `DST_GAP`, and every other deciding part.
@@ -144,7 +163,8 @@ the offending part named on stderr, for example
   is the third Friday of February."
 - Compares two rules side by side in the playground, marking the
   dates only one rule produces, for example payday moving from the
-  25th to the last Friday.
+  25th to the last Friday. The comparison covers the first 60
+  occurrences of each rule, stated on the page.
 - Invites attack: the playground hostile battery (section 7) runs
   39 empty, malformed, huge, ambiguous, daylight saving, and
   impossible-pattern attacks live in the browser, each with its
@@ -167,7 +187,11 @@ the offending part named on stderr, for example
   inside a spring forward gap canonicalises to the real local time
   of the instant it was read as; the instant never moves.
 - Finds the next occurrence after a moment, and overlaps between two
-  schedules.
+  schedules with a sliding window over the sorted occurrences.
+  More than 100,000 overlapping pairs is rejected by name rather
+  than built as an unbounded list, and the `conflicts` command
+  warns on stderr when either schedule was truncated by
+  `--limit`.
 - Serves a small web timeline with real cases (payday, shift rotation,
   rent on the 31st, daylight saving), occurrences, a filterable
   decision trace, and the one-date question.
@@ -213,7 +237,10 @@ dates are refused rather than guessed.
 ## Declared subset and unhandled cases
 
 Reprise implements a declared subset and rejects everything else by name,
-never silently:
+never silently. Two leniencies are declared rather than hidden:
+rule part names, `FREQ`, and weekday values are case-insensitive,
+and spaces around rule parts, equals signs, and list values are
+tolerated, matching how iCalendar names are case-insensitive.
 
 - `BYWEEKNO` is supported with `FREQ=YEARLY` only, as RFC 5545
   requires, with week 1 holding at least four days of the year and
@@ -232,20 +259,34 @@ never silently:
   `HOURLY`, `MINUTELY`, and `SECONDLY` (limit). With `DAILY`, `WEEKLY`,
   or `MONTHLY` it is rejected, as RFC 5545 section 3.3.10 requires.
 - Ordinal `BYDAY` such as `2TU` requires `FREQ=MONTHLY` or `FREQ=YEARLY`.
+  With `FREQ=YEARLY` and no `BYMONTH` the ordinal counts within
+  the year, so `-1FR` is the last Friday of the year; with
+  `BYMONTH`, or with `FREQ=MONTHLY`, it counts within the month.
+- `BYMONTHDAY` with `FREQ=WEEKLY` is rejected by name: the
+  RFC 5545 section 3.3.10 table marks it not applicable there.
+- `COUNT` must be at least 1, as RFC 5545 requires; `COUNT=0`
+  is rejected by name in the engine and the playground.
 - `FREQ=HOURLY`, `MINUTELY`, and `SECONDLY` require a `DATE-TIME`
   `DTSTART`; a `DATE` start with a sub-daily frequency is rejected.
 - One `RRULE` per event, up to 50 events per `.ics` file, each
-  expanded separately under its `SUMMARY` name. `VTIMEZONE` blocks
-  are not read; zone names come from the IANA database through
-  `zoneinfo`.
+  expanded separately under its `SUMMARY` name. `VTIMEZONE`
+  blocks are not read and are skipped whole, nested `STANDARD`
+  and `DAYLIGHT` sub-components included, so a real Google or
+  Outlook file expands; zone names come from the IANA database
+  through `zoneinfo`.
 - Leap seconds are not supported; `BYSECOND=60` is rejected.
 - A `DTSTART` inside a daylight saving gap is treated as a generated
   instance and ignored, like any other generated gap time. An explicit
   `RDATE` in a gap is read with the offset from before the gap.
-- Expansion stops after a century with no occurrence (four centuries for
-  `FREQ=YEARLY`), or sooner when the limit parts provably cannot meet on
-  the `INTERVAL` grid, and reports `truncated`, instead of scanning
-  forever. Sub-daily periods a limit part rejects wholesale are jumped
+- Expansion stops after more than 402 consecutive `YEARLY`
+  periods, 1,200 `MONTHLY` periods, 5,200 `WEEKLY` periods, or
+  36,525 `DAILY` periods with no occurrence (a 100 year horizon
+  for the sub-daily frequencies), or sooner when the limit parts
+  provably cannot meet on the `INTERVAL` grid, and reports
+  `truncated` with end reason `no_occurrence`, instead of
+  scanning forever. Those are period counts, so a large
+  `INTERVAL` stretches the calendar span they cover. Sub-daily
+  periods a limit part rejects wholesale are jumped
   over arithmetically, so a `SECONDLY` rule limited to one second a
   year does not step through 31 million periods per occurrence.
 
@@ -267,7 +308,7 @@ The suite is 226 tests. It covers, by name:
 - `BYEASTER` against published Easter Sundays (2000, 2024 to 2028,
   2038), Good Friday, Ash Wednesday, Pentecost, and named rejection
   outside `YEARLY`.
-- The playground port against this engine on 186 differential cases:
+- The playground port against this engine on 191 differential cases:
   expansions including `EXDATE`, `RDATE`, and `.ics` input, why
   verdicts with identical human explanations, named rejections, and
   two-rule comparisons.
@@ -302,9 +343,10 @@ The suite is 226 tests. It covers, by name:
 - Multi-event `.ics` files expanding each event under its
   `SUMMARY` name in the engine, the CLI, and the playground,
   one bad event rejecting the file by event number, the stated
-  50 event cap, and floating years 1 and 9999 in the playground
-  with named-zone years outside 1900 to 2200 refused by name
-  for the Intl offset precision reason stated above
+  50 event cap, floating years 1 and 9999 in the playground
+  with no occurrence emitted past 9999 or past 2200 in a named
+  zone, named-zone years outside 1900 to 2200 refused by name,
+  and historical offset seconds spelled where Intl reports them
   (`tests/test_multi_event_years.py`).
 - Shareable link round trips and hostile fragments: unknown,
   repeated, malformed, and overlong parameters, control characters,
@@ -339,11 +381,14 @@ duplicate rule parts). A mutation is killed when the suite fails.
 
 Measured 20 December 2026 on this machine: **30 of 30 mutations
 killed, 0 survived**, against a baseline of 216 Python tests per
-mutation. The two JavaScript test modules are excluded per
-mutation because they test the playground port, which these Python
-mutations do not touch, and the seeded fuzz battery is excluded
-because running its 500 random schedules 31 times would multiply
-the runtime without pinning a behaviour the deterministic modules
+mutation. Four test modules exercise the JavaScript port
+(`test_playground`, `test_share_link`, `test_attack`, and
+`test_multi_event_years`); only the first two are excluded per
+mutation, because they test the playground port alone, which
+these Python mutations do not touch, while `test_attack` and
+`test_multi_event_years` run per mutation. The seeded fuzz
+battery is excluded because running its 500 random schedules
+31 times would multiply the runtime without pinning a behaviour the deterministic modules
 do not already pin. The first run killed 29 of 30: removing
 the duplicate guard survived, because no test generated the same
 instant twice. That hole is now pinned by
@@ -360,8 +405,9 @@ the engine claims to handle, and verifies the occurrence count and
 end reason on every timed run, so a fast wrong answer fails
 instead of looking good. Expansion only, schedule parsed once
 outside the timing, median of the repeats shown, Python 3.12.3 on
-Linux x86_64, measured 18 December 2026 on this machine. Other
-machines will differ; rerun `python3 tools/benchmark.py
+Linux x86_64, measured on 18 December 2026 UTC, after the
+18:00 UTC kickoff that evening (19 December in WIB), on this
+machine. Other machines will differ; rerun `python3 tools/benchmark.py
 --markdown` for local numbers.
 
 | Pattern | Occurrences | End | Median | Fastest | Repeats |
@@ -390,7 +436,7 @@ never by building 31 million candidates.
 | RFC 5545 examples match | `tests/test_rfc_examples.py` |
 | Sub-daily frequencies and `BYYEARDAY` | `tests/test_frequencies.py` |
 | `BYWEEKNO`, `BYEASTER`, human explanations | `tests/test_weekno_easter.py` |
-| Playground port matches this engine | `tests/test_playground.py`, 186 cases |
+| Playground port matches this engine | `tests/test_playground.py`, 191 cases |
 | Two-rule compare | playground section 6, `tests/test_playground.py` |
 | Hostile input held, live | playground section 7, 39 attacks, `tests/test_attack.py` |
 | Several events, each named | `parse_ics_events`, playground .ics box, `tests/test_multi_event_years.py` |

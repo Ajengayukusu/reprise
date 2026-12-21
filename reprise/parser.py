@@ -23,7 +23,6 @@ MAX_LIST_VALUES = 366
 SUPPORTED_FREQS = ("YEARLY", "MONTHLY", "WEEKLY", "DAILY",
                    "HOURLY", "MINUTELY", "SECONDLY")
 SUBDAILY_FREQS = ("HOURLY", "MINUTELY", "SECONDLY")
-UNSUPPORTED_PARTS = ()
 KNOWN_PARTS = {
     "FREQ", "INTERVAL", "COUNT", "UNTIL", "BYMONTH", "BYWEEKNO",
     "BYYEARDAY", "BYEASTER",
@@ -70,11 +69,6 @@ def parse_rrule(text: str) -> Rule:
             raise ParseError(f"rule part {chunk!r} is incomplete", part="RRULE")
         if name in raw:
             raise ParseError(f"duplicate rule part {name}", part=name)
-        if name in UNSUPPORTED_PARTS:
-            raise UnsupportedError(
-                f"{name} is outside the declared subset, see README",
-                part=name,
-            )
         if name not in KNOWN_PARTS:
             raise ParseError(f"unknown rule part {name}", part=name)
         raw[name] = value
@@ -102,6 +96,10 @@ def parse_rrule(text: str) -> Rule:
             raise LimitError(f"COUNT exceeds the limit {MAX_COUNT}",
                              part="COUNT")
         count = int(raw["COUNT"])
+        if count < 1:
+            raise ParseError(
+                "COUNT must be at least 1 (RFC 5545 section 3.3.10)",
+                part="COUNT")
         if count > MAX_COUNT:
             raise LimitError(f"COUNT={count} exceeds the limit {MAX_COUNT}",
                              part="COUNT")
@@ -119,6 +117,12 @@ def parse_rrule(text: str) -> Rule:
             f"BYYEARDAY must not be used with FREQ={freq} "
             "(RFC 5545 section 3.3.10)",
             part="BYYEARDAY",
+        )
+    if "BYMONTHDAY" in raw and freq == "WEEKLY":
+        raise ParseError(
+            "BYMONTHDAY must not be used with FREQ=WEEKLY "
+            "(RFC 5545 section 3.3.10 table marks it not applicable)",
+            part="BYMONTHDAY",
         )
     if "BYWEEKNO" in raw and freq != "YEARLY":
         raise ParseError(
@@ -509,9 +513,23 @@ def parse_ics_events(text: str) -> list:
     events = []
     current = None
     nested = 0  # sub-components such as VALARM inside the VEVENT
+    vtimezone = 0  # depth inside a VTIMEZONE block, skipped whole
     for line in lines:
         upper = line.upper()
-        if upper == "BEGIN:VEVENT":
+        if vtimezone:
+            # VTIMEZONE blocks are not read (zone names come from
+            # the IANA database), but a real Google or Outlook file
+            # carries one, with nested STANDARD and DAYLIGHT
+            # sub-components. Skip the whole block, never reject
+            # its inner lines as stray calendar structure.
+            if upper.startswith("BEGIN:"):
+                vtimezone += 1
+            elif upper.startswith("END:"):
+                vtimezone -= 1
+            continue
+        if upper == "BEGIN:VTIMEZONE" and current is None:
+            vtimezone = 1
+        elif upper == "BEGIN:VEVENT":
             if current is not None:
                 raise ParseError("nested VEVENT is not valid", part="ICS")
             current = []
@@ -532,6 +550,9 @@ def parse_ics_events(text: str) -> list:
                 current.append(line)
         else:
             _check_outside_event(line)
+    if vtimezone:
+        raise ParseError(
+            "VTIMEZONE is not closed with END:VTIMEZONE", part="ICS")
     if current is not None:
         raise ParseError("VEVENT is not closed with END:VEVENT", part="ICS")
     if not events:
