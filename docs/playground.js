@@ -840,6 +840,12 @@ function humanExplanation(schedule, wall, status, reason, detail) {
     return when + " " + verb + " because " + detail + ".";
   }
   if (reason === "COUNT") {
+    if (kept) {
+      const noun = rule.count === 1 ? "occurrence" : "occurrences";
+      return when + " is kept and completes the series: " +
+        "the rule asked for " + rule.count + " " + noun + " and " +
+        "this is the last one.";
+    }
     return when + " " + verb + " because the rule already produced " +
       "its " + rule.count + " occurrences before this date.";
   }

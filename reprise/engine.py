@@ -1176,6 +1176,11 @@ def human_explanation(schedule: Schedule, candidate: datetime,
     if reason == "BYSETPOS":
         return f"{when} {verb} because {detail}."
     if reason == "COUNT":
+        if kept:
+            noun = "occurrence" if rule.count == 1 else "occurrences"
+            return (f"{when} is kept and completes the series: "
+                    f"the rule asked for {rule.count} {noun} and "
+                    f"this is the last one.")
         return (f"{when} {verb} because the rule already produced "
                 f"its {rule.count} occurrences before this date.")
     if reason == "UNTIL":

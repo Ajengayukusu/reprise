@@ -230,6 +230,14 @@ class HumanExplanation(unittest.TestCase):
             "2026-01-30T09:00", "FREQ=MONTHLY;BYDAY=-1FR;COUNT=2"),
             limit=2, trace_limit=100)
         self.assertTrue(result.trace)
+        count_rows = [entry for entry in result.trace
+                      if entry.reason == "COUNT"]
+        self.assertEqual(len(count_rows), 1)
+        self.assertEqual(count_rows[0].status, "accepted")
+        self.assertIn("completes the series",
+                      count_rows[0].explanation)
+        self.assertNotIn("already produced",
+                         count_rows[0].explanation)
         for entry in result.trace:
             self.assertTrue(entry.explanation)
             self.assertNotIn("\u2014", entry.explanation)
